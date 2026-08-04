@@ -1,0 +1,5 @@
+level: INFO
+retention_days: 30
+format: "%(asctime)s %(levelname)s %(name)s run_id=%(run_id)s strategy_id=%(strategy_id)s order_id=%(order_id)s source=%(source)s %(message)s"
+files: [system, data, strategy, broker, risk, audit, error]
+

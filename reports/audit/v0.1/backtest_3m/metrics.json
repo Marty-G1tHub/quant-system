@@ -1,0 +1,17 @@
+{
+  "total_return": 0.07727735966315796,
+  "annualized_return": 11836.748800070964,
+  "max_drawdown": -0.0011200000000000099,
+  "sharpe": 10.909114431301463,
+  "sortino": 0.0,
+  "calmar": 10568525.714348981,
+  "win_rate": 0.5,
+  "profit_loss_ratio": 70.07612781954887,
+  "trade_count": 2,
+  "average_holding_days": 1.0,
+  "max_consecutive_wins": 1,
+  "max_consecutive_losses": 1,
+  "daily_proxy": true,
+  "data_quality": "仅使用本地 daily_bars；未做历史成分股重建，存在幸存者偏差",
+  "limitations": "日线 OHLCV 无法精确还原 14:25、排队成交、停复牌和盘中炸板路径"
+}

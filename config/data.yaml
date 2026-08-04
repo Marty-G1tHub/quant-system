@@ -1,0 +1,29 @@
+primary_provider: akshare
+fallback_providers: [baostock]
+request_timeout_seconds: 20
+max_retries: 3
+retry_base_seconds: 1.0
+minimum_request_interval_seconds: 0.5
+cache_ttl_seconds: 300
+snapshot_max_age_seconds: 180
+history_start: "2025-01-01"
+history_batch_size: 100
+history_provider_order: [baostock, akshare]
+candidate_snapshot_provider_order: [tencent, akshare]
+index_symbols: ["000001", "399001", "399006", "000300", "000852"]
+smoke_symbols: ["000001", "600000", "300750"]
+cross_source_sample_size: 3
+allow_empty_limit_up_pool: true
+sector_mapping_min_coverage: 0.85
+sector_mapping_max_age_days: 7
+sector_quote_min_coverage: 0.80
+sector_min_constituents: 3
+sector_strength_timeout_seconds: 90
+sector_strength_max_age_seconds: 900
+reference_data_timeout_seconds: 60
+market_snapshot_timeout_seconds: 120
+minute_provider_order: [sina_minute]
+minute_interval: 5m
+minute_max_symbols_per_run: 20
+minute_history_days: 70
+minute_request_timeout_seconds: 20

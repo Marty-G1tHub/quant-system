@@ -1,0 +1,41 @@
+# Virtualenv and Python caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Secrets and local environment
+.env
+
+# Live SQLite database and provider cache (restore from backups/)
+data/*.db
+data/*.db-*
+data/*.db*
+data/cache/
+
+# Logs and runtime state (locks, dashboard pid, probes)
+logs/**
+runtime/**
+
+# Large binary DB backups stay on disk, not in git
+backups/**
+
+# Generated daily/backtest reports; keep audit evidence tracked
+reports/**
+!reports/audit/
+!reports/audit/**
+
+# Editor/OS noise
+.DS_Store
+Thumbs.db
+*.swp
+*~

@@ -1,0 +1,17 @@
+app_name: quant_system
+timezone: Asia/Shanghai
+database_path: data/quant_system.db
+strategy_id: tail_limit_relay_v1
+initial_cash: 1000000.0
+live_trading: false
+lock_stale_after_seconds: 21600
+web:
+  host: 127.0.0.1
+  port: 8765
+  auto_refresh_seconds: 30
+paths:
+  runtime: runtime
+  logs: logs
+  reports: reports
+  backups: backups
+  cache: data/cache

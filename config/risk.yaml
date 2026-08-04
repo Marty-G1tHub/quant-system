@@ -1,0 +1,17 @@
+max_drawdown_halt: 0.12
+consecutive_loss_days: 3
+loss_pause_days: 1
+low_win_rate: 0.45
+win_rate_lookback_days: 20
+win_rate_min_days: 10
+low_win_rate_max_holdings: 1
+max_daily_orders: 10
+max_daily_turnover_ratio: 1.0
+max_daily_loss_ratio: 0.03
+max_new_exposure_ratio: 0.60
+max_slippage_ratio: 0.01
+max_chase_ratio: 0.005
+minimum_order_value: 2000.0
+minimum_available_cash: 10000.0
+data_max_age_seconds: 180
+reconcile_mismatch_halt: true

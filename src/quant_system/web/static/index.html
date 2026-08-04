@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>A 股量化控制台</title>
+  <link rel="stylesheet" href="/static/app.css?v=0.3.10">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">Q</div>
+        <div><strong>尾盘量化</strong><span>LOCAL TERMINAL · <b id="versionText">v—</b></span></div>
+      </div>
+      <nav aria-label="主导航">
+        <button class="nav-item active" data-view="overview"><span>◫</span>总览</button>
+        <button class="nav-item" data-view="market-realtime"><span>⌁</span>今日大盘</button>
+        <button class="nav-item" data-view="market-eod"><span>▤</span>盘后分析</button>
+        <button class="nav-item" data-view="copilot"><span>◇</span>认知 Copilot</button>
+        <button class="nav-item" data-view="selection"><span>⌁</span>选股与持仓</button>
+        <button class="nav-item" data-view="execution"><span>⇄</span>信号与成交</button>
+        <button class="nav-item" data-view="backtest"><span>⌇</span>策略回测</button>
+        <button class="nav-item" data-view="operations"><span>◷</span>任务与风控</button>
+        <button class="nav-item" data-view="logs"><span>≡</span>系统日志</button>
+        <button class="nav-item" data-view="guide"><span>?</span>使用说明</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="pulse-row"><i id="healthDot"></i><span id="healthText">正在连接本机服务</span></div>
+        <small>本地任务控制台 · 模拟交易受时间窗与风控约束</small>
+      </div>
+    </aside>
+
+    <main>
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">A-SHARE LOW FREQUENCY SYSTEM</p>
+          <h1 id="pageTitle">交易总览</h1>
+        </div>
+        <div class="toolbar">
+          <label class="date-control"><span>交易日</span><select id="tradeDate"></select></label>
+          <a id="reportLink" class="button ghost disabled" href="#" target="_blank" rel="noopener">打开日报</a>
+          <button id="refreshButton" class="button primary">刷新数据</button>
+        </div>
+      </header>
+
+      <div id="alertBar" class="alert-bar hidden" role="alert"></div>
+      <div id="actionStatus" class="action-status hidden" role="status" aria-live="polite"></div>
+      <section id="statusStrip" class="status-strip" aria-label="系统状态"></section>
+
+      <section class="view active" data-view-panel="overview">
+        <div id="kpiGrid" class="kpi-grid"></div>
+        <div class="grid-2 main-grid">
+          <article class="panel chart-panel">
+            <div class="panel-head"><div><p class="eyebrow">ACCOUNT EQUITY</p><h2>权益走势</h2></div><span class="source-tag">account_snapshots</span></div>
+            <div id="equityChart" class="chart" aria-label="账户权益走势图"></div>
+          </article>
+          <article class="panel regime-panel">
+            <div class="panel-head"><div><p class="eyebrow">MARKET REGIME</p><h2>市场状态</h2></div><span class="source-tag">market_regimes</span></div>
+            <div id="regimeCard"></div>
+          </article>
+        </div>
+        <article class="panel">
+          <div class="panel-head"><div><p class="eyebrow">DATA PROVENANCE</p><h2>数据源与新鲜度</h2></div></div>
+          <div id="sourceGrid" class="source-grid"></div>
+        </article>
+      </section>
+
+      <section class="view" data-view-panel="market-realtime">
+        <div id="marketRealtimeEmpty" class="market-empty hidden" role="status">
+          <strong>今日大盘数据尚未生成</strong>
+          <span>点击下方按钮获取当前公开行情并生成分析。系统不会把昨日缓存伪装成今日实时行情。</span>
+          <button class="button primary action-button" data-action="market-realtime">生成今日大盘</button>
+        </div>
+        <div id="marketRealtimeContent">
+          <div id="realtimeContext" class="market-context hidden"></div>
+          <div id="realtimeKpiGrid" class="kpi-grid market-kpis"></div>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">CORE INDEXES · SOURCE TIMESTAMP</p><h2>五大指数</h2></div><span id="realtimeFreshness" class="source-tag">尚无截止时间</span></div>
+            <div id="realtimeIndexGrid" class="index-grid"></div>
+          </article>
+          <div class="grid-2 market-analysis-grid">
+            <article class="panel">
+              <div class="panel-head"><div><p class="eyebrow">EXPLAINABLE MARKET STATE</p><h2>实时结论</h2></div><span class="source-tag">market_analysis_results</span></div>
+              <div id="realtimeAnalysis"></div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><div><p class="eyebrow">DATA QUALITY GATE</p><h2>覆盖率与时滞</h2></div><span class="source-tag">market_intraday_snapshots</span></div>
+              <div id="realtimeQuality"></div>
+            </article>
+          </div>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">SECTOR ROTATION</p><h2>行业强弱榜</h2></div><span class="source-tag">sector_rotation_snapshots</span></div>
+            <div class="table-wrap"><table><thead><tr><th>排名</th><th>行业</th><th>涨跌幅</th><th>上涨比例</th><th>涨停数</th><th>成交额</th><th>轮动分</th><th>样本 / 覆盖</th><th>来源时间</th></tr></thead><tbody id="realtimeSectorsBody"></tbody></table></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">INTRADAY BREADTH</p><h2>日内分析时间线</h2></div><span class="source-tag">每次批处理快照</span></div>
+            <div class="table-wrap"><table><thead><tr><th>截止时间</th><th>会话</th><th>上涨 / 下跌 / 平盘</th><th>涨跌中位数</th><th>涨停 / 跌停</th><th>沪深A股成交额</th><th>覆盖率</th><th>最大时滞</th></tr></thead><tbody id="realtimeTimelineBody"></tbody></table></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view" data-view-panel="market-eod">
+        <div id="marketEodEmpty" class="market-empty hidden" role="status">
+          <strong>该交易日尚未完成盘后分析</strong>
+          <span>收盘数据通过质量检查后可生成复盘；数据不足时本页不会推测结论。</span>
+          <button class="button primary action-button" data-action="market-eod" data-use-date="true">生成盘后分析</button>
+        </div>
+        <div id="marketEodContent">
+          <div id="eodContext" class="market-context hidden"></div>
+          <div id="eodKpiGrid" class="kpi-grid market-kpis"></div>
+          <div class="grid-2 market-analysis-grid">
+            <article class="panel">
+              <div class="panel-head"><div><p class="eyebrow">AFTER-CLOSE CONCLUSION</p><h2>盘后结论</h2></div><a id="marketReviewLink" class="button ghost disabled" href="#" target="_blank" rel="noopener">打开盘后报告</a></div>
+              <div id="eodAnalysis"></div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><div><p class="eyebrow">5D / 20D BASELINE</p><h2>历史基线比较</h2></div><span class="source-tag">仅使用当日及历史数据</span></div>
+              <div id="eodComparisons"></div>
+            </article>
+          </div>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">CLOSE SECTOR RANKING</p><h2>收盘行业轮动</h2></div><span class="source-tag">sector_rotation_snapshots</span></div>
+            <div class="table-wrap"><table><thead><tr><th>排名</th><th>行业</th><th>涨跌幅</th><th>上涨比例</th><th>涨停数</th><th>成交额</th><th>轮动分</th><th>样本 / 覆盖</th></tr></thead><tbody id="eodSectorsBody"></tbody></table></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">DATA & RISK DISCLOSURE</p><h2>数据质量与限制</h2></div><span id="eodFreshness" class="source-tag">尚无截止时间</span></div>
+            <div id="eodDisclosures" class="disclosure-grid"></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view" data-view-panel="copilot">
+        <div id="copilotEmpty" class="market-empty hidden" role="status">
+          <strong>该交易日尚未生成认知报告</strong>
+          <span>Copilot 只读取已经通过质量门的数据，生成可证伪市场假设；它没有任何下单权限。</span>
+          <button class="button primary action-button" data-action="copilot" data-use-date="true">生成认知报告</button>
+        </div>
+        <div id="copilotContent">
+          <div class="copilot-boundary"><strong>执行权限 NONE</strong><span>只提供证据、假设、失效条件和规则响应；不得绕过策略、风控、账户权限或人工确认。</span></div>
+          <div id="copilotKpiGrid" class="kpi-grid market-kpis"></div>
+          <div class="grid-2 market-analysis-grid">
+            <article class="panel">
+              <div class="panel-head"><div><p class="eyebrow">MARKET REASONING</p><h2>认知结论</h2></div><a id="copilotReportLink" class="button ghost disabled" href="#" target="_blank" rel="noopener">打开认知报告</a></div>
+              <div id="copilotSummary"></div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><div><p class="eyebrow">PERMISSION BOUNDARY</p><h2>允许与禁止动作</h2></div><span class="source-tag">advisory_only=true</span></div>
+              <div id="copilotActions"></div>
+            </article>
+          </div>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">FALSIFIABLE SCENARIOS</p><h2>市场假设与失效条件</h2></div><span class="source-tag">copilot_reasoning_runs</span></div>
+            <div id="copilotHypotheses" class="hypothesis-grid"></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">FEEDBACK & CALIBRATION</p><h2>后验复盘与假设校准</h2></div><button class="button ghost action-button" data-action="copilot-review" data-use-date="true">校准历史判断</button></div>
+            <div id="copilotFeedback" class="feedback-grid"></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">EVIDENCE LEDGER</p><h2>证据、来源与可信度</h2></div><span class="source-tag">intelligence_evidence</span></div>
+            <div class="table-wrap"><table><thead><tr><th>证据</th><th>可信度</th><th>新鲜度</th><th>来源表</th><th>数据源</th><th>结构化内容</th></tr></thead><tbody id="copilotEvidenceBody"></tbody></table></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">LIMITATIONS & AUDIT</p><h2>限制与审计指纹</h2></div><span id="copilotAsOf" class="source-tag">—</span></div>
+            <div id="copilotLimitations" class="disclosure-grid"></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view" data-view-panel="selection">
+        <article class="panel">
+          <div class="panel-head"><div><p class="eyebrow">PORTFOLIO</p><h2>当前持仓</h2></div><span class="source-tag">positions</span></div>
+          <div class="table-wrap"><table><thead><tr><th>代码</th><th>数量</th><th>可卖</th><th>成本</th><th>现价</th><th>市值</th><th>浮盈亏</th><th>最后买入</th></tr></thead><tbody id="positionsBody"></tbody></table></div>
+        </article>
+        <article class="panel">
+          <div class="panel-head"><div><p class="eyebrow">TAIL AUCTION CANDIDATES</p><h2>尾盘候选</h2></div><span class="source-tag">candidates</span></div>
+          <div class="table-wrap"><table><thead><tr><th>代码 / 名称</th><th>总分</th><th>现价</th><th>理论涨停</th><th>建议仓位</th><th>自动下单</th><th>入选原因</th><th>风险提示</th><th>来源时间</th></tr></thead><tbody id="candidatesBody"></tbody></table></div>
+        </article>
+      </section>
+
+      <section class="view" data-view-panel="execution">
+        <article class="panel">
+          <div class="panel-head"><div><p class="eyebrow">SIGNALS</p><h2>交易信号</h2></div><span class="source-tag">signals</span></div>
+          <div class="table-wrap"><table><thead><tr><th>代码</th><th>方向</th><th>评分</th><th>数量</th><th>限价</th><th>状态</th><th>版本</th><th>过期时间</th></tr></thead><tbody id="signalsBody"></tbody></table></div>
+        </article>
+        <article class="panel">
+          <div class="panel-head"><div><p class="eyebrow">ORDERS</p><h2>委托流水</h2></div><span class="source-tag">orders</span></div>
+          <div class="table-wrap"><table><thead><tr><th>委托 ID</th><th>代码</th><th>方向</th><th>数量 / 成交</th><th>限价 / 均价</th><th>状态</th><th>消息</th><th>时间</th></tr></thead><tbody id="ordersBody"></tbody></table></div>
+        </article>
+        <article class="panel">
+          <div class="panel-head"><div><p class="eyebrow">TRADES</p><h2>成交记录</h2></div><span class="source-tag">trades</span></div>
+          <div class="table-wrap"><table><thead><tr><th>成交 ID</th><th>代码</th><th>方向</th><th>数量</th><th>价格</th><th>佣金</th><th>印花税</th><th>时间</th></tr></thead><tbody id="tradesBody"></tbody></table></div>
+        </article>
+      </section>
+
+      <section class="view" data-view-panel="backtest">
+        <article class="panel backtest-controls">
+          <div class="panel-head"><div><p class="eyebrow">POINT-IN-TIME DAILY PROXY</p><h2>区间回测</h2></div><span class="badge amber">DAILY PROXY</span></div>
+          <p class="panel-intro">使用生产共用的特征、评分、风控和仓位逻辑。D 日收盘后选股，D+1 开盘模拟买入，最早 D+2 开盘卖出；不会修改 100 万元模拟交易账户。</p>
+          <div class="range-form"><label><span>开始日期</span><input id="backtestStart" type="date"></label><label><span>结束日期</span><input id="backtestEnd" type="date"></label><button id="runBacktest" class="button primary action-button" data-action="backtest">开始选股与回测</button><button id="reloadBacktests" class="button ghost">刷新结果</button></div>
+        </article>
+        <div id="backtestEmpty" class="market-empty hidden"><strong>尚无回测结果</strong><span>请选择已有日线覆盖的日期范围运行回测。</span></div>
+        <div id="backtestContent">
+          <div id="backtestKpis" class="kpi-grid"></div>
+          <div class="grid-2 main-grid"><article class="panel"><div class="panel-head"><div><p class="eyebrow">EQUITY & DRAWDOWN</p><h2>资金曲线与回撤</h2></div><span id="backtestRange" class="source-tag">—</span></div><img id="backtestChart" class="backtest-chart" alt="回测资金曲线与回撤"></article><article class="panel"><div class="panel-head"><div><p class="eyebrow">LIMITATIONS</p><h2>时序与数据说明</h2></div><span class="source-tag">lookahead_free</span></div><div id="backtestDisclosure" class="disclosure-grid one-column"></div></article></div>
+          <article class="panel"><div class="panel-head"><div><p class="eyebrow">HOLDING RETURNS</p><h2>模拟买卖与持仓收益</h2></div><span class="source-tag">trades.csv</span></div><div class="table-wrap"><table><thead><tr><th>股票</th><th>信号日</th><th>买入日</th><th>卖出日</th><th>买入 / 卖出</th><th>数量</th><th>持仓交易日</th><th>净收益</th><th>持仓收益率</th></tr></thead><tbody id="backtestTrades"></tbody></table></div></article>
+          <article class="panel"><div class="panel-head"><div><p class="eyebrow">BACKTEST HISTORY</p><h2>历史回测记录</h2></div><span class="source-tag">backtest_runs</span></div><div class="table-wrap"><table><thead><tr><th>运行时间</th><th>请求区间</th><th>状态</th><th>总收益</th><th>最大回撤</th><th>交易数</th><th>操作</th></tr></thead><tbody id="backtestRuns"></tbody></table></div></article>
+        </div>
+      </section>
+
+      <section class="view" data-view-panel="operations">
+        <article class="panel action-panel">
+          <div class="panel-head"><div><p class="eyebrow">CONTROLLED LOCAL TASKS</p><h2>任务控制</h2></div><span class="source-tag">白名单操作 · PAPER 优先</span></div>
+          <p class="panel-intro">按钮只调用预先定义的本地任务，不能执行任意命令。交易类操作仅在模拟模式开放，任务时间窗、T+1、数据质量和账户风控仍然生效。</p>
+          <div id="actionGrid" class="action-grid"></div>
+        </article>
+        <div class="grid-2">
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">JOB RUNS</p><h2>批处理任务</h2></div><span class="source-tag">job_runs</span></div>
+            <div class="table-wrap compact"><table><thead><tr><th>任务</th><th>交易日</th><th>状态</th><th>耗时</th><th>开始时间</th></tr></thead><tbody id="jobsBody"></tbody></table></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head"><div><p class="eyebrow">RISK AUDIT</p><h2>风控审计</h2></div><span class="source-tag">risk_events</span></div>
+            <div class="table-wrap compact"><table><thead><tr><th>时间</th><th>标的</th><th>规则</th><th>结果</th><th>详情</th></tr></thead><tbody id="riskBody"></tbody></table></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="view" data-view-panel="logs">
+        <article class="panel log-panel">
+          <div class="panel-head"><div><p class="eyebrow">LOCAL LOG STREAM</p><h2>系统日志</h2></div><button id="reloadLogs" class="button ghost">重新载入</button></div>
+          <div id="logTabs" class="tabs"></div>
+          <pre id="logOutput">请选择日志。</pre>
+        </article>
+      </section>
+
+      <section class="view" data-view-panel="guide">
+        <article class="panel guide-panel">
+          <div class="panel-head"><div><p class="eyebrow">OPERATING GUIDE</p><h2>从启动到每日复盘</h2></div><span class="badge green">PAPER FIRST</span></div>
+          <div class="guide-grid">
+            <section class="guide-step"><b>01</b><div><h3>启动与自检</h3><p>看板已启动。点击按钮运行只读本机自检，不会触发任何委托。</p><button class="button ghost action-button" data-action="doctor">运行本机自检</button></div></section>
+            <section class="guide-step"><b>02</b><div><h3>首次端到端验证</h3><p>使用真实公开数据与 PaperBroker 跑通数据、信号、风控、模拟成交和日报。</p><button class="button primary action-button" data-action="smoke-test">运行模拟验收</button></div></section>
+            <section class="guide-step"><b>03</b><div><h3>日常自动运行</h3><p>管理员 PowerShell 注册一次任务计划。之后上午处理卖出与对账，下午更新、选股、模拟买入和复盘。</p><code>.\scripts\register_tasks.ps1<br>.\scripts\check_wake_timers.ps1</code></div></section>
+            <section class="guide-step"><b>04</b><div><h3>查看结果</h3><p>顶部选择交易日；总览看权益与市场状态；选股页看评分；成交页核对信号、委托和成交；日报从顶部“打开日报”进入。</p><button class="button ghost" data-view-jump="overview">返回交易总览</button></div></section>
+            <section class="guide-step"><b>05</b><div><h3>人工模拟执行</h3><p>在“任务与风控”页按行情更新、生成信号、模拟买入、对账顺序执行。每一步都会显示结果。</p><button class="button ghost" data-view-jump="operations">打开任务控制</button></div></section>
+            <section class="guide-step"><b>06</b><div><h3>风险与停止</h3><p>创建 KILL_SWITCH 将禁止新开仓；系统仍允许查询、撤单、对账和必要平仓。</p><code>New-Item runtime\KILL_SWITCH -ItemType File<br>Remove-Item runtime\KILL_SWITCH</code></div></section>
+          </div>
+          <div class="guide-note"><strong>重要：</strong>默认只执行本地模拟委托。系统保留外部实盘适配器与安全门，但页面交易按钮仅开放给 PAPER；未完成具体券商接口专项验收前不得启用实盘。基线策略仅用于验证系统，不代表盈利承诺。</div>
+        </article>
+      </section>
+
+      <footer><span>数据源：本地 SQLite · 页面交易操作仅限 PAPER 模式</span><span id="updatedAt">尚未刷新</span></footer>
+    </main>
+  </div>
+  <div id="loading" class="loading"><div class="spinner"></div><span>读取本地交易数据…</span></div>
+  <script src="/static/app.js?v=0.3.10" defer></script>
+</body>
+</html>

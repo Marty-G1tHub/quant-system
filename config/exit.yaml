@@ -1,0 +1,24 @@
+mode: OPEN_AUCTION_BASELINE
+auction_plan_time: "09:10:00"
+auction_submit_time: "09:15:30"
+auction_result_time: "09:25:05"
+continuous_fallback_time: "09:30:05"
+max_exit_retries: 3
+max_exit_slippage_pct: 0.005
+max_holding_trading_days: 3
+unfilled_action: CANCEL_AND_REPRICE
+fixed_stop:
+  enabled: false
+  stop_loss_pct: 0.03
+fixed_take_profit:
+  enabled: false
+  take_profit_pct: 0.05
+  exit_ratio: 1.00
+partial_exit:
+  enabled: false
+  first_take_profit_pct: 0.03
+  first_exit_ratio: 0.50
+trailing_stop:
+  enabled: false
+  activation_profit_pct: 0.03
+  trailing_drawdown_pct: 0.02

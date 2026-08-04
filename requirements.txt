@@ -1,0 +1,10 @@
+akshare==1.18.74
+baostock==0.9.3
+fastapi==0.140.0
+matplotlib==3.11.1
+numpy==2.5.1
+pandas==3.0.3
+pydantic==2.13.4
+PyYAML==6.0.3
+requests==2.34.2
+uvicorn==0.51.0

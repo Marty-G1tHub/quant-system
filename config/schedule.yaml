@@ -1,0 +1,19 @@
+timezone: Asia/Shanghai
+jobs:
+  morning_sync: {time: "09:20", latest: "09:35", retry_minutes: 3}
+  plan_exits: {time: "09:10:00", latest: "09:15:00", retry_minutes: 1}
+  submit_exit_auction: {time: "09:15:30", latest: "09:20:00", retry_minutes: 1}
+  check_exit_auction: {time: "09:25:05", latest: "09:29:59", retry_minutes: 1}
+  fallback_exit: {time: "09:30:05", latest: "10:00:00", retry_minutes: 2}
+  execute_sell: {time: "09:25:05", latest: "10:00:00", retry_minutes: 2}
+  morning_reconcile: {time: "09:35", latest: "09:50", retry_minutes: 3}
+  update_snapshot: {time: "14:20", latest: "14:32", retry_minutes: 3}
+  update_reference_data: {time: "14:22", latest: "14:35", retry_minutes: 3}
+  market_realtime: {time: "09:30", latest: "15:05", retry_minutes: 3, interval_minutes: 10}
+  generate_signals: {time: "14:25", latest: "14:38", retry_minutes: 3}
+  execute_buy: {time: "14:30", latest: "14:45", retry_minutes: 2}
+  close_update: {time: "15:02", latest: "16:00", retry_minutes: 5}
+  eod: {time: "15:12", latest: "23:30", retry_minutes: 5}
+  market_eod: {time: "15:10", latest: "23:59", retry_minutes: 5}
+  backup: {time: "15:15", latest: "23:59", retry_minutes: 5}
+allow_sleep_after_jobs: false

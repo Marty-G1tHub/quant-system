@@ -1,0 +1,26 @@
+analysis_version: market_v1
+core_indices:
+  - {market_code: sh000001, symbol: "000001", name: 上证指数}
+  - {market_code: sz399001, symbol: "399001", name: 深证成指}
+  - {market_code: sz399006, symbol: "399006", name: 创业板指}
+  - {market_code: sh000300, symbol: "000300", name: 沪深300}
+  - {market_code: sh000852, symbol: "000852", name: 中证1000}
+market_snapshot_provider_order: [tencent, akshare]
+minimum_stock_coverage: 0.95
+minimum_core_index_count: 5
+max_quote_lag_seconds: 120
+flat_epsilon_pct: 0.01
+sector_top_n: 10
+sector_min_constituents: 3
+history_lookback_days: 20
+realtime_sessions: ["09:30-11:30", "13:00-15:00"]
+key_checkpoints: ["09:35", "11:25", "13:30", "14:20", "14:45"]
+eod_minimum_quote_time: "14:55"
+risk_on_score: 65.0
+risk_off_score: 40.0
+weights:
+  trend: 25.0
+  breadth: 25.0
+  liquidity: 15.0
+  sentiment: 20.0
+  sector: 15.0

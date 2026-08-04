@@ -1,0 +1,401 @@
+{
+  "surface": "report",
+  "manifest": {
+    "version": 1,
+    "surface": "report",
+    "title": "A股尾盘量化系统 0.2 技术审计报告",
+    "description": "基于本机代码、测试、SQLite、公开数据探测、Doctor 与回测输出的 0.2 准入审计。",
+    "generatedAt": "2026-07-28T00:36:47+08:00",
+    "cards": [
+      {
+        "id": "release_decision",
+        "description": "仅批准免费公开数据与 PaperBroker 的工程运行；不代表策略盈利能力。",
+        "dataset": "headline",
+        "sourceId": "audit_evidence",
+        "source": {
+          "id": "release_decision_sql",
+          "label": "0.2 准入结论派生查询",
+          "path": "reports/audit/v0.2/AUDIT_EVIDENCE.md",
+          "query": {
+            "language": "SQL",
+            "engine": "SQLite",
+            "executed_at": "2026-07-28T00:40:00+08:00",
+            "description": "将审计矩阵复核结论组成单行准入结果。",
+            "sql": "SELECT 'Paper 有条件通过' AS decision;",
+            "metric_definitions": ["decision=允许继续模拟和工程验证，不证明策略收益，不批准实盘。"]
+          }
+        },
+        "metrics": [
+          {"label": "0.2 准入结论", "field": "decision"}
+        ]
+      },
+      {
+        "id": "quality_gate",
+        "description": "本轮完整回归测试结果。",
+        "dataset": "headline",
+        "sourceId": "quality_checks",
+        "source": {
+          "id": "quality_checks_sql",
+          "label": "自动化质量门结果",
+          "path": "src/quant_system",
+          "query": {
+            "language": "SQL",
+            "engine": "SQLite",
+            "executed_at": "2026-07-28T00:36:47+08:00",
+            "description": "将本轮 Pytest 和 MyPy 命令的成功输出组成单行结果。",
+            "sql": "SELECT 58 AS tests_passed, 49 AS mypy_files;",
+            "metric_definitions": ["tests_passed=本轮 Pytest 成功用例数。", "mypy_files=MyPy strict 模式检查的源文件数。"]
+          }
+        },
+        "metrics": [
+          {"label": "Pytest 通过", "field": "tests_passed", "format": "number"},
+          {"label": "MyPy 源文件", "field": "mypy_files", "format": "number"}
+        ]
+      },
+      {
+        "id": "reference_coverage",
+        "description": "在市股票到证监会行业的唯一股票覆盖。",
+        "dataset": "headline",
+        "sourceId": "sqlite_audit",
+        "source": {
+          "id": "reference_coverage_sql",
+          "label": "在市股票行业映射覆盖",
+          "path": "data/quant_system.db",
+          "query": {
+            "language": "SQL",
+            "engine": "SQLite",
+            "executed_at": "2026-07-28T00:37:00+08:00",
+            "description": "以当前在市股票为分母计算行业映射覆盖。",
+            "sql": "WITH a AS (SELECT COUNT(*) n FROM stock_basic WHERE security_type='stock' AND status='active'), m AS (SELECT COUNT(DISTINCT symbol) n FROM stock_sector_mapping) SELECT m.n AS mapped_stocks, CAST(m.n AS REAL)/a.n AS mapping_coverage FROM a,m;",
+            "tables_used": ["stock_basic", "stock_sector_mapping"],
+            "metric_definitions": ["mapping_coverage=行业映射唯一股票数/当前在市股票数。"]
+          }
+        },
+        "metrics": [
+          {"label": "行业映射股票", "field": "mapped_stocks", "format": "number"},
+          {"label": "在市股票覆盖", "field": "mapping_coverage", "format": "percent"}
+        ]
+      },
+      {
+        "id": "history_coverage",
+        "description": "本地日线横截面仍不足以支持全市场三个月策略评价。",
+        "dataset": "headline",
+        "sourceId": "sqlite_audit",
+        "source": {
+          "id": "history_coverage_sql",
+          "label": "日线横截面覆盖",
+          "path": "data/quant_system.db",
+          "query": {
+            "language": "SQL",
+            "engine": "SQLite",
+            "executed_at": "2026-07-28T00:37:00+08:00",
+            "description": "以当前在市股票为分母计算本地日线唯一股票覆盖。",
+            "sql": "WITH a AS (SELECT COUNT(*) n FROM stock_basic WHERE security_type='stock' AND status='active'), d AS (SELECT COUNT(DISTINCT symbol) n FROM daily_bars) SELECT d.n AS daily_symbols, CAST(d.n AS REAL)/a.n AS daily_symbol_coverage FROM a,d;",
+            "tables_used": ["stock_basic", "daily_bars"],
+            "metric_definitions": ["daily_symbol_coverage=本地日线唯一股票数/当前在市股票数。"]
+          }
+        },
+        "metrics": [
+          {"label": "日线股票数", "field": "daily_symbols", "format": "number"},
+          {"label": "在市股票覆盖", "field": "daily_symbol_coverage", "format": "percent"}
+        ]
+      }
+    ],
+    "charts": [
+      {
+        "id": "acceptance_chart",
+        "title": "0.2 验收项状态分布",
+        "subtitle": "按原始 16 项验收标准复核；部分通过项仍需真实窗口或完整数据证据。",
+        "type": "bar",
+        "dataset": "acceptance_status",
+        "sourceId": "acceptance_review",
+        "source": {
+          "id": "acceptance_status_sql",
+          "label": "16 项验收状态聚合",
+          "path": "reports/audit/v0.2/AUDIT_EVIDENCE.md",
+          "query": {
+            "language": "SQL",
+            "engine": "SQLite",
+            "executed_at": "2026-07-28T00:40:00+08:00",
+            "description": "按 16 项验收矩阵的复核状态计数，并保留状态定义。",
+            "sql": "WITH reviewed(item,status) AS (VALUES (1,'PARTIAL'),(2,'PASS'),(3,'PASS'),(4,'PASS'),(5,'PASS'),(6,'PASS'),(7,'PARTIAL'),(8,'PASS'),(9,'PASS'),(10,'PASS'),(11,'PARTIAL'),(12,'PARTIAL'),(13,'PASS'),(14,'PASS'),(15,'PASS'),(16,'PASS')), states(status,meaning) AS (VALUES ('PASS','本轮本机证据满足'),('PARTIAL','缺完整覆盖、部署或真实窗口证据'),('FAIL','本轮没有直接失败项；实盘不在准入范围')) SELECT states.status,COUNT(reviewed.item) AS count,states.meaning FROM states LEFT JOIN reviewed USING(status) GROUP BY states.status,states.meaning;",
+            "metric_definitions": ["count=各状态下的独立验收项数量，分母固定为 16。"]
+          }
+        },
+        "valueFormat": "number",
+        "encodings": {
+          "x": {"field": "status", "type": "nominal", "label": "状态"},
+          "y": {"field": "count", "type": "quantitative", "label": "验收项数量"},
+          "tooltip": [
+            {"field": "meaning", "type": "nominal", "label": "定义"}
+          ]
+        }
+      }
+    ],
+    "tables": [
+      {
+        "id": "findings_table",
+        "title": "0.2 剩余审计项",
+        "subtitle": "按优先级排序；QMT 项为主动延期，不影响 Paper 运行，但阻断实盘准入。",
+        "dataset": "findings",
+        "sourceId": "audit_evidence",
+        "source": {
+          "id": "findings_sql",
+          "label": "0.2 剩余审计项复核",
+          "path": "reports/audit/v0.2/AUDIT_EVIDENCE.md",
+          "query": {
+            "language": "SQL",
+            "engine": "SQLite",
+            "executed_at": "2026-07-28T00:40:00+08:00",
+            "description": "将源码、数据库、Doctor、接口与回测复核出的剩余项按处置顺序编码。",
+            "sql": "WITH findings(rank,id,priority) AS (VALUES (1,'A-01','P0'),(2,'A-02','P1'),(3,'A-03','P1'),(4,'A-04','P1'),(5,'A-05','监控'),(6,'A-06','延期'),(7,'A-07','P2')) SELECT * FROM findings ORDER BY rank;"
+          }
+        },
+        "defaultSort": {"field": "rank", "direction": "asc"},
+        "columns": [
+          {"field": "rank", "label": "顺序", "type": "number"},
+          {"field": "id", "label": "编号", "type": "text"},
+          {"field": "priority", "label": "优先级", "type": "text"},
+          {"field": "finding", "label": "发现", "type": "text"},
+          {"field": "evidence", "label": "证据", "type": "text"},
+          {"field": "impact", "label": "影响", "type": "text"},
+          {"field": "next_action", "label": "下一步", "type": "text"}
+        ]
+      },
+      {
+        "id": "acceptance_table",
+        "title": "16 项验收标准复核",
+        "subtitle": "PASS 只表示本轮本机证据满足；PARTIAL 不得解释为实盘可用。",
+        "dataset": "acceptance",
+        "sourceId": "acceptance_review",
+        "source": {
+          "id": "acceptance_detail_sql",
+          "label": "16 项验收矩阵",
+          "path": "reports/audit/v0.2/AUDIT_EVIDENCE.md",
+          "query": {
+            "language": "SQL",
+            "engine": "SQLite",
+            "executed_at": "2026-07-28T00:40:00+08:00",
+            "description": "逐项保存原始 16 项验收标准的本机复核状态。",
+            "sql": "WITH reviewed(item,status) AS (VALUES (1,'PARTIAL'),(2,'PASS'),(3,'PASS'),(4,'PASS'),(5,'PASS'),(6,'PASS'),(7,'PARTIAL'),(8,'PASS'),(9,'PASS'),(10,'PASS'),(11,'PARTIAL'),(12,'PARTIAL'),(13,'PASS'),(14,'PASS'),(15,'PASS'),(16,'PASS')) SELECT * FROM reviewed ORDER BY item;"
+          }
+        },
+        "defaultSort": {"field": "item", "direction": "asc"},
+        "columns": [
+          {"field": "item", "label": "项", "type": "number"},
+          {"field": "status", "label": "状态", "type": "text"},
+          {"field": "criterion", "label": "验收内容", "type": "text"},
+          {"field": "evidence", "label": "本次证据", "type": "text"}
+        ]
+      }
+    ],
+    "sources": [
+      {
+        "id": "audit_evidence",
+        "label": "0.2 技术审计证据",
+        "path": "reports/audit/v0.2/AUDIT_EVIDENCE.md",
+        "query": {
+          "language": "PowerShell/Python",
+          "executed_at": "2026-07-28T00:36:47+08:00",
+          "description": "本机版本、测试、Doctor、SQLite、接口探测、任务计划与回测输出的人工复核汇总。",
+          "metric_definitions": [
+            "PASS=本机证据满足；PARTIAL=代码或有限样本可运行，但缺真实窗口、完整覆盖或部署证据。",
+            "Paper 有条件通过=允许继续模拟和工程验证，不证明策略有效性，不批准实盘。"
+          ]
+        }
+      },
+      {
+        "id": "quality_checks",
+        "label": "自动化质量检查",
+        "path": "src/quant_system",
+        "query": {
+          "language": "PowerShell",
+          "executed_at": "2026-07-28T00:36:47+08:00",
+          "description": "运行 Pytest、Ruff、Black 和 MyPy。",
+          "filters": ["完整 tests 目录", "src 与 tests 静态检查"],
+          "metric_definitions": ["tests_passed=本轮 Pytest 成功用例数。", "mypy_files=MyPy strict 模式检查的源文件数。"]
+        }
+      },
+      {
+        "id": "sqlite_audit",
+        "label": "SQLite 数据覆盖与完整性",
+        "path": "data/quant_system.db",
+        "query": {
+          "language": "SQL",
+          "engine": "SQLite",
+          "executed_at": "2026-07-28T00:37:00+08:00",
+          "description": "核对完整性、迁移、在市股票、行业映射和日线横截面覆盖。",
+          "sql": "SELECT COUNT(*) AS active_stocks FROM stock_basic WHERE security_type='stock' AND status='active'; SELECT COUNT(DISTINCT symbol) AS mapped_stocks FROM stock_sector_mapping; SELECT COUNT(DISTINCT symbol) AS daily_symbols, COUNT(*) AS daily_rows, MIN(trade_date), MAX(trade_date) FROM daily_bars;",
+          "tables_used": ["stock_basic", "stock_sector_mapping", "daily_bars", "schema_migrations"],
+          "metric_definitions": [
+            "mapping_coverage=行业映射唯一股票数/当前在市股票数。",
+            "daily_symbol_coverage=本地日线唯一股票数/当前在市股票数。"
+          ]
+        }
+      },
+      {
+        "id": "acceptance_review",
+        "label": "0.2 验收矩阵",
+        "path": "reports/audit/v0.2/AUDIT_EVIDENCE.md",
+        "query": {
+          "language": "SQL",
+          "engine": "SQLite-compatible literal review",
+          "executed_at": "2026-07-28T00:40:00+08:00",
+          "description": "按原始 16 项验收标准将本机证据分类。",
+          "sql": "WITH reviewed(item,status) AS (VALUES (1,'PARTIAL'),(2,'PASS'),(3,'PASS'),(4,'PASS'),(5,'PASS'),(6,'PASS'),(7,'PARTIAL'),(8,'PASS'),(9,'PASS'),(10,'PASS'),(11,'PARTIAL'),(12,'PARTIAL'),(13,'PASS'),(14,'PASS'),(15,'PASS'),(16,'PASS')) SELECT status,COUNT(*) FROM reviewed GROUP BY status;",
+          "metric_definitions": ["count=各状态下的独立验收项数量，分母固定为 16。"]
+        }
+      },
+      {
+        "id": "api_probe",
+        "label": "免费数据接口探测",
+        "path": "runtime/api_probe.json",
+        "query": {
+          "language": "Python",
+          "executed_at": "2026-07-28T00:15:07+08:00",
+          "description": "AKShare、BaoStock 与腾讯的真实最小接口探测；载荷 SHA-256 为 50efe1568c1daf35f19aff3ba65cd748cb62eba70d1e85533f919f7b31187a2d。"
+        }
+      },
+      {
+        "id": "backtest_output",
+        "label": "修复后三个月日线代理回测",
+        "path": "reports/audit/v0.1/backtest_3m_fixed/metrics.json",
+        "query": {
+          "language": "Python",
+          "executed_at": "2026-07-27T22:44:49+08:00",
+          "description": "61 个交易日的 daily_proxy 回测输出。",
+          "filters": ["daily_proxy=true", "未重建历史成分股"],
+          "metric_definitions": ["trade_count=0；unfilled_count=16；结果只证明流程运行，不能评价策略收益。"]
+        }
+      }
+    ],
+    "blocks": [
+      {
+        "id": "title",
+        "type": "markdown",
+        "body": "# A股尾盘量化系统 0.2 技术审计报告"
+      },
+      {
+        "id": "technical_summary",
+        "type": "markdown",
+        "body": "## 结论：0.2 的 Paper 工程运行有条件通过，策略收益与实盘均未通过证明\n\n版本、Web 展示和 Python 包已统一为 **0.2.0**。本轮 58 项测试、Ruff、Black、MyPy 和 SQLite 完整性检查全部通过；5,202 只在市股票的行业映射覆盖完整，AKShare 行业接口断连时腾讯本地行业聚合可继续工作。\n\n准入边界仍然明确：本地日线仅覆盖 111/5,202 只在市股票，三个月修复版代理回测为 0 笔成交；Windows 任务计划和真实 14:20–14:30 窗口未验收；QMT 按用户条件主动延期。因此只批准继续 Paper 模拟、数据与 0.3 开发，不批准根据当前回测评价策略，也不批准启用 LIVE_TRADING。"
+      },
+      {
+        "id": "headline_metrics",
+        "type": "metric-strip",
+        "cardIds": ["release_decision", "quality_gate", "reference_coverage", "history_coverage"]
+      },
+      {
+        "id": "key_findings",
+        "type": "markdown",
+        "body": "## 质量门已经稳定，但数据与部署证据仍决定 0.2 只能有条件准入\n\n下图按最初 16 项验收标准计数。11 项已有本机证据，5 项仍是部分通过，主要集中在全新 Windows 重放、三个月全市场回测、任务计划、唤醒与真实交易窗口。这里的 PARTIAL 不是代码失败，而是尚缺足以作出更强结论的运行证据。"
+      },
+      {
+        "id": "acceptance_visual",
+        "type": "chart",
+        "chartId": "acceptance_chart",
+        "layout": "full"
+      },
+      {
+        "id": "finding_interpretation",
+        "type": "markdown",
+        "body": "## 首要缺口是全市场历史覆盖，不是继续扩展交易复杂度\n\n日线数据横跨 159 个交易日，但只有 111 只股票，横截面覆盖率约 2.13%。修复后的 61 日代理回测保留了 16 条未成交且没有成交，这个负结果是有价值的工程证据，却不能支持策略好坏判断。与此同时，Paper 数据库已含审计模拟成交，后续验收必须隔离账本，避免旧持仓改变风控结果。"
+      },
+      {
+        "id": "findings_block",
+        "type": "table",
+        "tableId": "findings_table",
+        "layout": "full"
+      },
+      {
+        "id": "scope_definitions",
+        "type": "markdown",
+        "body": "## 审计范围与判定口径\n\n范围包括版本元数据、配置、数据适配器、SQLite 两版迁移、特征/策略/风险、Paper/QMT Broker、回测、报告、Web 看板、Windows 脚本、Doctor 和测试。PASS 表示本轮本机证据满足；PARTIAL 表示实现或有限样本可运行，但缺完整数据、真实窗口或部署复验。\n\n本报告是描述性技术审计，不是预测模型验证、因果分析或投资回报证明。数据接口结论只代表 2026-07-28 的本机实测；免费公开接口会随上游策略变化。"
+      },
+      {
+        "id": "methodology",
+        "type": "markdown",
+        "body": "## 方法：静态质量门、运行行为和持久化证据三方交叉\n\n首先安装 editable 包并核对包版本与运行时版本；随后并行执行完整测试和严格静态检查；再用 Doctor、SQLite 查询、API 探测归档和既有回测输出交叉检查运行状态。验收矩阵逐项映射原始 16 条标准，不以存在代码文件替代实际运行证据。\n\n图表问题是“16 项验收标准分别处于什么状态”，采用按状态计数的单系列柱状图；它展示验收分布，不表示开发完成百分比。"
+      },
+      {
+        "id": "acceptance_detail",
+        "type": "table",
+        "tableId": "acceptance_table",
+        "layout": "full"
+      },
+      {
+        "id": "limitations",
+        "type": "markdown",
+        "body": "## 限制与稳健性检查\n\n- AKShare 本次只有交易日历和涨停池成功，全市场快照、个股日线与外部行业接口发生远端断连；BaoStock 和腾讯承担了可用降级，但不能据此保证未来稳定。\n- 未在干净 Windows 主机重放安装；任务计划未注册，唤醒检查缺管理员权限。\n- 未经历一个完整真实交易日的连续市场快照，无法给出 14:20–14:30 延迟分布。\n- xtquant/MiniQMT 不存在，QMT 回调、重连和 UNKNOWN 恢复未实测；实盘明确不准入。\n- 项目不是 Git 仓库，当前只能使用版本、配置哈希、探测哈希和文件证据锚定。\n- 日线代理无法重现尾盘盘口、封单队列、部分成交和真实竞价价格。"
+      },
+      {
+        "id": "next_steps",
+        "type": "markdown",
+        "body": "## 下一步：0.3 先补今日大盘可观测性，再扩展盘后解释\n\n1. **P0**：按 `docs/ROADMAP_0.3.md` 增加市场时点表、实时分析器、数据质量门和今日大盘页面。\n2. **P0**：继续分批回填全市场三个月历史，完成后重跑共享策略逻辑的组合回测。\n3. **P1**：新增盘后市场总结、行业轮动、涨停情绪和 HTML/JSON/CSV 输出。\n4. **P1**：注册 Windows 任务计划，完成一次含睡眠唤醒和迟到窗口的真实交易日演练。\n5. **P1**：为审计和日常 Paper 账本使用独立数据库或显式环境标识。\n6. **延期**：QMT 保持关闭，直到用户具备账户条件并有隔离环境后再单独验收。"
+      },
+      {
+        "id": "further_questions",
+        "type": "markdown",
+        "body": "## 0.3 验收需要回答的问题\n\n- 真实交易时段全市场快照能否持续达到至少 95% 覆盖且源端延迟不超过 120 秒？\n- AKShare 失败时，腾讯降级能否在配置窗口内完成指数、市场宽度与行业聚合？\n- 盘后结果与 14:20 实时判断之间有哪些可解释变化，是否存在缓存跨日污染？\n- 全市场三个月历史完成后，候选、未成交、风控拒绝和组合收益的分母分别是多少？"
+      }
+    ]
+  },
+  "snapshot": {
+    "version": 1,
+    "generatedAt": "2026-07-28T00:40:00+08:00",
+    "status": "ready",
+    "datasets": {
+      "headline": [
+        {
+          "decision": "Paper 有条件通过",
+          "tests_passed": 58,
+          "mypy_files": 49,
+          "mapped_stocks": 5202,
+          "mapping_coverage": 1.0,
+          "daily_symbols": 111,
+          "daily_symbol_coverage": 0.021337947
+        }
+      ],
+      "acceptance_status": [
+        {"status": "PASS", "count": 11, "meaning": "本轮本机证据满足"},
+        {"status": "PARTIAL", "count": 5, "meaning": "缺完整覆盖、部署或真实窗口证据"},
+        {"status": "FAIL", "count": 0, "meaning": "本轮没有直接失败项；实盘不在准入范围"}
+      ],
+      "findings": [
+        {"rank": 1, "id": "A-01", "priority": "P0", "finding": "三个月全市场数据与策略证据不足", "evidence": "日线 17,321 行、111 只股票；在市股票 5,202 只；61 日修复回测 0 成交、16 未成交。", "impact": "不能评价策略收益、稳定性或全市场选择效果。", "next_action": "分批回填全市场历史并重跑组合回测。"},
+        {"rank": 2, "id": "A-02", "priority": "P1", "finding": "真实交易窗口尚未验收", "evidence": "尚未在 14:20–14:30 记录全市场覆盖率、源端延迟和任务耗时。", "impact": "无法证明免费数据能在尾盘窗口按时支持决策。", "next_action": "完成至少一个真实交易日连续采集。"},
+        {"rank": 3, "id": "A-03", "priority": "P1", "finding": "Windows 调度与唤醒未部署", "evidence": "未找到 QuantSystem-* 任务；唤醒检查需要管理员权限。", "impact": "批处理设计存在，但自动运行与睡眠唤醒尚未形成验收证据。", "next_action": "管理员注册任务并做迟到/重试/唤醒演练。"},
+        {"rank": 4, "id": "A-04", "priority": "P1", "finding": "Paper 审计状态未隔离", "evidence": "主 Paper 数据库含 3 笔审计成交与 3 个持仓。", "impact": "旧持仓会改变后续最大持仓数、资金和风控结果。", "next_action": "增加审计数据库配置或新账本初始化流程。"},
+        {"rank": 5, "id": "A-05", "priority": "监控", "finding": "AKShare/东财公开接口存在实际断连", "evidence": "探测中快照、个股日线和行业强度失败；BaoStock/腾讯降级可用。", "impact": "免费源不能承诺永久稳定，需持续质量门和降级。", "next_action": "0.3 保持腾讯专用实时适配器与故障注入。"},
+        {"rank": 6, "id": "A-06", "priority": "延期", "finding": "QMT 实盘未验收", "evidence": "xtquant 未安装、MiniQMT 未运行，用户暂不具备开户资格。", "impact": "不影响 Paper；任何实盘启用均不批准。", "next_action": "保持 LIVE_TRADING=false，未来单独立项。"},
+        {"rank": 7, "id": "A-07", "priority": "P2", "finding": "缺少 Git 发布锚点", "evidence": "项目目录不是 Git 仓库。", "impact": "难以用 commit/tag 证明审计对象未变化。", "next_action": "初始化版本库并为 0.2.0 打标签。"}
+      ],
+      "acceptance": [
+        {"item": 1, "status": "PARTIAL", "criterion": "全新 Windows 按 README 安装", "evidence": "当前 Windows 11 可运行；未在干净主机重放。"},
+        {"item": 2, "status": "PASS", "criterion": "免费真实 A 股数据", "evidence": "AKShare、BaoStock、腾讯有真实探测证据，无付费账号。"},
+        {"item": 3, "status": "PASS", "criterion": "无 QMT 也能完整运行", "evidence": "xtquant 未安装，PaperBroker、Doctor、Web 与报告正常。"},
+        {"item": 4, "status": "PASS", "criterion": "smoke-test 端到端", "evidence": "真实公开数据生成候选/信号并运行风控、Paper 执行与日报；真实账户未修改。"},
+        {"item": 5, "status": "PASS", "criterion": "SQLite 有行情和交易流水", "evidence": "行情、信号、委托、成交、持仓均有记录；integrity_check=ok。"},
+        {"item": 6, "status": "PASS", "criterion": "生成 HTML 日报", "evidence": "reports/2026-07-28/report.html 已生成并由看板路由提供。"},
+        {"item": 7, "status": "PARTIAL", "criterion": "最小历史回测", "evidence": "daily_proxy 可运行，但三个月样本 0 成交且全市场覆盖不足。"},
+        {"item": 8, "status": "PASS", "criterion": "重复执行不重复下单", "evidence": "幂等 ID、唯一约束、PaperBroker 与执行范围测试通过。"},
+        {"item": 9, "status": "PASS", "criterion": "数据源失败切换或终止", "evidence": "实际东财断连时腾讯本地行业聚合成功；警告与失败证据入库。"},
+        {"item": 10, "status": "PASS", "criterion": "模拟模式不触发真实交易", "evidence": "broker.mode=paper、LIVE_TRADING=false、无确认锁、QMT 未安装。"},
+        {"item": 11, "status": "PARTIAL", "criterion": "任务计划可安装和卸载", "evidence": "脚本和测试存在；本机尚未注册任务。"},
+        {"item": 12, "status": "PARTIAL", "criterion": "只需交易窗口开机和唤醒", "evidence": "批处理与时间窗已实现；未完成管理员唤醒演练。"},
+        {"item": 13, "status": "PASS", "criterion": "所有测试通过", "evidence": "58 passed；Ruff、Black、MyPy 全部通过。"},
+        {"item": 14, "status": "PASS", "criterion": "无 TODO/pass/核心伪代码", "evidence": "未发现 TODO、FIXME 或裸 pass；NotImplementedError 仅位于抽象接口。"},
+        {"item": 15, "status": "PASS", "criterion": "文档披露免费源和回测限制", "evidence": "API_VERIFICATION、LIMITATIONS、README 和审计证据明确披露。"},
+        {"item": 16, "status": "PASS", "criterion": "不宣称策略必然盈利", "evidence": "README、报告和路线图均明确仅作工程验证。"}
+      ]
+    }
+  },
+  "sources": [
+    {"id": "audit_evidence", "label": "0.2 技术审计证据", "path": "reports/audit/v0.2/AUDIT_EVIDENCE.md"},
+    {"id": "quality_checks", "label": "自动化质量检查", "path": "src/quant_system"},
+    {"id": "sqlite_audit", "label": "SQLite 数据覆盖与完整性", "path": "data/quant_system.db"},
+    {"id": "acceptance_review", "label": "0.2 验收矩阵", "path": "reports/audit/v0.2/AUDIT_EVIDENCE.md"},
+    {"id": "api_probe", "label": "免费数据接口探测", "path": "runtime/api_probe.json"},
+    {"id": "backtest_output", "label": "三个月日线代理回测", "path": "reports/audit/v0.1/backtest_3m_fixed/metrics.json"}
+  ]
+}

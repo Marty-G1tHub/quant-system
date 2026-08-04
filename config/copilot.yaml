@@ -1,0 +1,10 @@
+enabled: true
+engine_name: deterministic_market_copilot
+engine_version: copilot_v1
+advisory_only: true
+execution_authority: NONE
+requires_human_confirmation: true
+minimum_evidence_trust: 0.70
+memory_trade_days: 20
+max_hypotheses: 3
+

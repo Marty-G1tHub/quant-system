@@ -1,0 +1,94 @@
+{
+  "audit_timestamp": "2026-08-04T15:33:17+08:00",
+  "project_root": "C:\\AI\\量化-A股尾盘选股",
+  "package_version": "0.3.10",
+  "development_track": "0.4.0-dev",
+  "assessment": "CONDITIONAL_HANDOFF",
+  "release_ready_0_4": false,
+  "paper_ready": true,
+  "live_ready": false,
+  "intraday_realistic_ready": false,
+  "environment": {
+    "os": "Windows 11",
+    "python": "3.12.13",
+    "config_hash": "c4742b94a17bc3cf",
+    "git_repository": false,
+    "scheduled_tasks_registered": false,
+    "dashboard_running_at_audit": false
+  },
+  "quality": {
+    "pytest_total": 203,
+    "pytest_unit": 150,
+    "pytest_integration": 47,
+    "pytest_smoke": 6,
+    "pytest_status": "PASS",
+    "statement_coverage_percent": 80,
+    "black": "PASS_129_FILES",
+    "ruff": "PASS",
+    "mypy": "PASS_76_SOURCE_FILES",
+    "bandit_high_severity": 0,
+    "pip_check": "PASS",
+    "pip_audit": "INCONCLUSIVE_TIMEOUT",
+    "powershell_parse": "PASS_16_FILES",
+    "missing_local_markdown_links": 0,
+    "literal_secret_pattern_hits": 0
+  },
+  "database": {
+    "path": "data/quant_system.db",
+    "schema_version": 10,
+    "journal_mode": "wal",
+    "integrity_check": "ok",
+    "foreign_key_violations": 0,
+    "daily_bars": 28356,
+    "intraday_snapshots": 98962,
+    "minute_bar_staging": 3938,
+    "minute_bars_validated": 0,
+    "job_runs": {"SUCCESS": 83, "SKIPPED": 4, "FAILED": 12},
+    "duplicate_groups": {
+      "daily_bars": 0,
+      "intraday_snapshots": 0,
+      "orders_client_order_id": 0,
+      "minute_bars": 0
+    }
+  },
+  "paper_account": {
+    "cash": 1000000.0,
+    "equity": 1000000.0,
+    "orders": 0,
+    "trades": 0,
+    "positions": 0,
+    "signals": 0,
+    "candidates": 0
+  },
+  "freshness": {
+    "audit_trade_date": "2026-08-04",
+    "latest_daily_bar_date": "2026-08-03",
+    "latest_intraday_snapshot_date": "2026-08-03",
+    "latest_market_analysis_date": "2026-08-03",
+    "latest_minute_staging_date": "2026-08-04"
+  },
+  "backup": {
+    "path": "backups/quant_system_2026-08-04_153219.db",
+    "schema_version": 10,
+    "integrity_check": "ok",
+    "bytes": 41877504,
+    "sha256": "05fe34c4d4c39c6d6ce4d9b493d040c6b79149abe9294c76c079cfb2236b42fc"
+  },
+  "tree_hashes": {
+    "source_76_files_sha256": "5df8cb4ee23e6296fec453ca1c65da9f605c6528f81e0b489578354040c0352d",
+    "tests_53_files_sha256": "1bdf98fec473c8ffee9f36a6eeadf321db7115d7bc3dc4241392967528dd137c",
+    "config_12_files_sha256": "2766024171c5a2df3a5c8d48171d4ea0ebf37305527115f42356776d3862ac41",
+    "migrations_10_files_sha256": "e6e133ae0c6759991bb319ef59555e8575adf03330ff2310938d020e4e8aa7a6",
+    "docs_17_files_sha256": "792331c1d7e78e5525d9aabd794c6f0b25e4b85f8730a102574a99ab53aa358f"
+  },
+  "blocking_findings": [
+    "NO_GIT_REPOSITORY",
+    "EXECUTABLE_ENTRY_GOLDEN_FIXTURE_MISSING",
+    "INTRADAY_CANONICAL_DATA_UNAVAILABLE",
+    "HISTORICAL_POINT_IN_TIME_UNIVERSE_INCOMPLETE",
+    "CORPORATE_ACTION_AND_AUCTION_EVENTS_INCOMPLETE",
+    "E0_E6_NOT_IMPLEMENTED",
+    "LIVE_ADAPTER_NOT_CONFIGURED",
+    "SCHEDULE_NOT_REGISTERED_BY_USER_CHOICE"
+  ]
+}

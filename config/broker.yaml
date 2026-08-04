@@ -1,0 +1,20 @@
+mode: paper
+paper:
+  commission_rate: 0.0003
+  minimum_commission: 5.0
+  stamp_tax_rate_sell: 0.0005
+  transfer_fee_rate: 0.00001
+  slippage_rate: 0.0005
+  partial_fill_ratio: 1.0
+  reject_buy_at_limit: true
+  reject_sell_at_limit: true
+live:
+  enabled: false
+  adapter_module: ""
+  adapter_factory: create_broker
+  account_id: ""
+  client_executable:
+  client_process_name: ""
+  require_client_process: true
+  connect_timeout_seconds: 30.0
+  reconnect_attempts: 3

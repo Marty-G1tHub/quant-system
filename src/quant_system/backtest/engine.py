@@ -1,0 +1,761 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import date, datetime, time
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+from quant_system.constants import LOT_SIZE, MarketRegime, Side
+from quant_system.features import compute_features
+from quant_system.risk import RiskEngine
+from quant_system.strategy.market_regime import classify_regime
+from quant_system.strategy.position_allocator import (
+    AllocationAccount,
+    AllocationCandidate,
+    AllocationLimits,
+    AllocationMode,
+    PositionAllocator,
+)
+from quant_system.strategy.tail_limit import Candidate, TailLimitStrategy
+from quant_system.strategy.trading_rules import PriceLimitRule, limit_prices, price_limit_rule
+
+DEFAULT_STRATEGY: dict[str, Any] = {
+    "max_candidates": 3,
+    "minimum_score": 60.0,
+    "exclude_bse": True,
+    "minimum_amount": 100_000_000.0,
+    "near_limit_ratio": 0.985,
+    "one_word_max_turnover": 0.5,
+    "max_consecutive_limit_ups": 5,
+    "weights": {
+        "market": 15.0,
+        "trend": 15.0,
+        "price_action": 25.0,
+        "liquidity": 20.0,
+        "sector": 15.0,
+        "quality": 10.0,
+    },
+    "position": {
+        "allocation_mode": "RANK_PRIORITY",
+        "max_holdings": 3,
+        "per_symbol_target": 0.30,
+        "per_symbol_absolute_max": 0.35,
+        "max_total_exposure": 0.90,
+        "min_cash_ratio": 0.10,
+        "neutral_multiplier": 0.50,
+        "risk_off_multiplier": 0.0,
+    },
+}
+DEFAULT_RISK: dict[str, Any] = {
+    "max_drawdown_halt": 0.12,
+    "consecutive_loss_days": 3,
+    "max_daily_orders": 10,
+    "minimum_order_value": 2_000.0,
+    "minimum_available_cash": 10_000.0,
+    "data_max_age_seconds": 180,
+}
+DEFAULT_BROKER: dict[str, Any] = {
+    "commission_rate": 0.0003,
+    "minimum_commission": 5.0,
+    "stamp_tax_rate_sell": 0.0005,
+    "transfer_fee_rate": 0.00001,
+    "slippage_rate": 0.0005,
+    "reject_buy_at_limit": True,
+    "reject_sell_at_limit": True,
+}
+
+
+@dataclass
+class BacktestPosition:
+    symbol: str
+    quantity: int
+    average_cost: float
+    buy_date: date
+    entry_fees: float
+    signal_date: date
+
+
+@dataclass(frozen=True)
+class PendingBuy:
+    candidate: Candidate
+    signal_date: date
+    regime: MarketRegime
+    allocated_weight: float
+
+
+def run_daily_proxy_backtest(
+    bars: pd.DataFrame,
+    output_dir: Path,
+    initial_cash: float = 1_000_000.0,
+    *,
+    strategy_config: dict[str, Any] | None = None,
+    risk_config: dict[str, Any] | None = None,
+    broker_config: dict[str, Any] | None = None,
+    analysis_start: date | None = None,
+) -> dict[str, Any]:
+    """Run a T+1, event-driven portfolio simulation over daily proxy data.
+
+    A completed daily bar generates a signal only after that session closes. The
+    order is attempted at the next trading day's open, and T+1 means the earliest
+    exit is the following trading day's open. This deliberately changes the timing
+    from the live 14:25 strategy so no same-bar close is used before it is known.
+    """
+
+    if initial_cash <= 0:
+        raise ValueError("initial_cash 必须大于 0")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    strategy_settings = _merged(DEFAULT_STRATEGY, strategy_config or {})
+    risk_settings = {**DEFAULT_RISK, **(risk_config or {})}
+    broker_settings = {**DEFAULT_BROKER, **(broker_config or {})}
+    features = _prepare_features(bars, strategy_settings.get("trading_rules"))
+    strategy = TailLimitStrategy(strategy_settings)
+    trade_dates = sorted(features["trade_date"].unique())
+    if analysis_start is not None:
+        trade_dates = [value for value in trade_dates if value >= analysis_start]
+    if not trade_dates:
+        raise ValueError("回测输入没有有效交易日")
+
+    cash = float(initial_cash)
+    positions: dict[str, BacktestPosition] = {}
+    pending_buys: dict[str, PendingBuy] = {}
+    trades: list[dict[str, Any]] = []
+    unfilled: list[dict[str, Any]] = []
+    risk_rejections: list[dict[str, Any]] = []
+    equity_records: list[dict[str, Any]] = []
+    order_ids: set[str] = set()
+    last_close: dict[str, float] = {}
+    date_index = {value: index for index, value in enumerate(trade_dates)}
+
+    for trade_date in trade_dates:
+        day = features[features["trade_date"] == trade_date].copy()
+        day_rows = {str(row["symbol"]): row for row in day.to_dict(orient="records")}
+        daily_orders = 0
+
+        for symbol, position in list(positions.items()):
+            if position.buy_date >= trade_date:
+                continue
+            row = day_rows.get(symbol)
+            if row is None:
+                unfilled.append(_unfilled(trade_date, symbol, "SELL", "NO_OPEN_QUOTE"))
+                continue
+            open_price = _number(row.get("open"))
+            previous_close = _number(row.get("preclose")) or last_close.get(symbol, 0.0)
+            if open_price <= 0 or previous_close <= 0:
+                unfilled.append(_unfilled(trade_date, symbol, "SELL", "INVALID_OPEN"))
+                continue
+            _, limit_down = limit_prices(
+                previous_close,
+                _rule_from_row(row, symbol, trade_date, strategy_settings),
+            )
+            if (
+                limit_down is not None
+                and bool(broker_settings["reject_sell_at_limit"])
+                and open_price <= limit_down + 0.001
+            ):
+                unfilled.append(_unfilled(trade_date, symbol, "SELL", "AT_LIMIT_DOWN"))
+                continue
+            exit_price = max(0.01, open_price * (1 - float(broker_settings["slippage_rate"])))
+            event_time = _event_time(trade_date, 9, 25)
+            client_id = f"backtest:{trade_date}:{symbol}:SELL"
+            decision = RiskEngine.evaluate_constraints(
+                risk_settings,
+                Side.SELL,
+                position.quantity,
+                exit_price,
+                {"cash": cash, "equity": cash},
+                MarketRegime.NEUTRAL,
+                event_time,
+                event_time,
+                duplicate=client_id in order_ids,
+                daily_order_count=daily_orders,
+            )
+            if not decision.allowed:
+                risk_rejections.append(
+                    _risk_rejection(trade_date, symbol, "SELL", decision.reasons)
+                )
+                continue
+            order_ids.add(client_id)
+            daily_orders += 1
+            proceeds = exit_price * position.quantity
+            exit_fees = _fees(proceeds, Side.SELL, broker_settings)
+            cash += proceeds - exit_fees
+            total_cost = position.average_cost * position.quantity + position.entry_fees
+            pnl = proceeds - exit_fees - total_cost
+            holding_days = date_index[trade_date] - date_index[position.buy_date]
+            trades.append(
+                {
+                    "symbol": symbol,
+                    "signal_date": position.signal_date.isoformat(),
+                    "entry_date": position.buy_date.isoformat(),
+                    "exit_date": trade_date.isoformat(),
+                    "entry": position.average_cost,
+                    "exit": exit_price,
+                    "quantity": position.quantity,
+                    "entry_fees": position.entry_fees,
+                    "exit_fees": exit_fees,
+                    "pnl": pnl,
+                    "return": pnl / total_cost if total_cost else 0.0,
+                    "holding_days": holding_days,
+                }
+            )
+            del positions[symbol]
+
+        opening_equity = cash + sum(
+            position.quantity
+            * _open_mark_price(symbol, day_rows, last_close, position.average_cost)
+            for symbol, position in positions.items()
+        )
+        pending_for_today = list(pending_buys.values())
+        pending_buys.clear()
+        for pending in pending_for_today:
+            candidate = pending.candidate
+            if candidate.symbol in positions:
+                risk_rejections.append(
+                    _risk_rejection(trade_date, candidate.symbol, "BUY", ["已持有该股票"])
+                )
+                continue
+            if len(positions) >= int(strategy_settings["position"]["max_holdings"]):
+                risk_rejections.append(
+                    _risk_rejection(trade_date, candidate.symbol, "BUY", ["达到最大持仓数量"])
+                )
+                continue
+            row = day_rows.get(candidate.symbol)
+            if row is None:
+                unfilled.append(_unfilled(trade_date, candidate.symbol, "BUY", "NO_OPEN_QUOTE"))
+                continue
+            open_price = _number(row.get("open"))
+            previous_close = _number(row.get("preclose")) or last_close.get(candidate.symbol, 0.0)
+            if open_price <= 0 or previous_close <= 0:
+                unfilled.append(_unfilled(trade_date, candidate.symbol, "BUY", "INVALID_OPEN"))
+                continue
+            limit_up, _ = limit_prices(
+                previous_close,
+                _rule_from_row(row, candidate.symbol, trade_date, strategy_settings),
+            )
+            if (
+                limit_up is not None
+                and bool(broker_settings["reject_buy_at_limit"])
+                and open_price >= limit_up - 0.001
+            ):
+                unfilled.append(_unfilled(trade_date, candidate.symbol, "BUY", "AT_LIMIT_UP"))
+                continue
+            slipped_open = open_price * (1 + float(broker_settings["slippage_rate"]))
+            entry_price = (
+                min(max(0.01, limit_up - 0.01), slipped_open)
+                if limit_up is not None
+                else slipped_open
+            )
+            target_value = opening_equity * pending.allocated_weight
+            current_exposure = sum(
+                position.quantity
+                * _open_mark_price(symbol, day_rows, last_close, position.average_cost)
+                for symbol, position in positions.items()
+            )
+            exposure_room = max(
+                0.0,
+                opening_equity * float(strategy_settings["position"]["max_total_exposure"])
+                - current_exposure,
+            )
+            cash_room = max(
+                0.0,
+                cash - opening_equity * float(strategy_settings["position"]["min_cash_ratio"]),
+            )
+            quantity = int(min(target_value, exposure_room, cash_room) / entry_price) // LOT_SIZE
+            quantity *= LOT_SIZE
+            while (
+                quantity > 0
+                and entry_price * quantity
+                + _fees(entry_price * quantity, Side.BUY, broker_settings)
+                > cash
+            ):
+                quantity -= LOT_SIZE
+            event_time = _event_time(trade_date, 9, 30)
+            client_id = f"backtest:{pending.signal_date}:{candidate.symbol}:BUY"
+            decision = RiskEngine.evaluate_constraints(
+                risk_settings,
+                Side.BUY,
+                quantity,
+                entry_price,
+                {"cash": cash, "equity": opening_equity},
+                pending.regime,
+                event_time,
+                event_time,
+                duplicate=client_id in order_ids,
+                daily_order_count=daily_orders,
+            )
+            if not decision.allowed:
+                risk_rejections.append(
+                    _risk_rejection(trade_date, candidate.symbol, "BUY", decision.reasons)
+                )
+                continue
+            order_ids.add(client_id)
+            daily_orders += 1
+            value = entry_price * quantity
+            fees = _fees(value, Side.BUY, broker_settings)
+            cash -= value + fees
+            positions[candidate.symbol] = BacktestPosition(
+                candidate.symbol,
+                quantity,
+                entry_price,
+                trade_date,
+                fees,
+                pending.signal_date,
+            )
+
+        marked_equity = cash + sum(
+            position.quantity * _mark_price(symbol, day_rows, last_close, position.average_cost)
+            for symbol, position in positions.items()
+        )
+        equity_path = [initial_cash, *(float(row["equity"]) for row in equity_records)]
+        historical_peak = max(*equity_path, marked_equity)
+        consecutive_losses = _consecutive_loss_days(equity_records, initial_cash, marked_equity)
+        regime = _regime(
+            day,
+            marked_equity,
+            historical_peak,
+            consecutive_losses,
+            risk_settings,
+        )
+        snapshots = _snapshots(day, trade_date)
+        candidates = strategy.select(
+            snapshots,
+            day,
+            regime,
+            as_of_date=trade_date,
+        )
+        eligible_candidates: list[Candidate] = []
+        for candidate in candidates:
+            if not candidate.auto_order_allowed:
+                risk_rejections.append(
+                    _risk_rejection(
+                        trade_date,
+                        candidate.symbol,
+                        "BUY",
+                        ["候选风险扣分达到自动下单上限"],
+                    )
+                )
+                continue
+            if candidate.symbol in positions or candidate.symbol in pending_buys:
+                risk_rejections.append(
+                    _risk_rejection(
+                        trade_date,
+                        candidate.symbol,
+                        "BUY",
+                        ["已持有该股票或已有待执行信号"],
+                    )
+                )
+                continue
+            eligible_candidates.append(candidate)
+        position_settings = strategy_settings["position"]
+        allocation_results = PositionAllocator.allocate(
+            [
+                AllocationCandidate(
+                    candidate.symbol, candidate.total_score, candidate.current_price
+                )
+                for candidate in eligible_candidates
+            ],
+            AllocationAccount(
+                equity=marked_equity,
+                cash=cash,
+                market_value=max(0.0, marked_equity - cash),
+                position_count=len(positions),
+                daily_new_exposure_value=0.0,
+                symbol_market_values={
+                    symbol: position.quantity
+                    * _mark_price(symbol, day_rows, last_close, position.average_cost)
+                    for symbol, position in positions.items()
+                },
+            ),
+            AllocationLimits(
+                max_holdings=int(position_settings["max_holdings"]),
+                per_symbol_target=float(position_settings["per_symbol_target"]),
+                per_symbol_absolute_max=float(position_settings["per_symbol_absolute_max"]),
+                max_total_exposure=float(position_settings["max_total_exposure"]),
+                min_cash_ratio=float(position_settings["min_cash_ratio"]),
+                max_new_exposure_ratio=float(risk_settings.get("max_new_exposure_ratio", 0.60)),
+                neutral_multiplier=float(position_settings["neutral_multiplier"]),
+                risk_off_multiplier=float(position_settings["risk_off_multiplier"]),
+                minimum_order_value=float(risk_settings["minimum_order_value"]),
+            ),
+            regime,
+            mode=AllocationMode(str(position_settings.get("allocation_mode", "RANK_PRIORITY"))),
+        )
+        allocations = {item.symbol: item for item in allocation_results}
+        for candidate in eligible_candidates:
+            allocation = allocations[candidate.symbol]
+            if allocation.rounded_quantity <= 0:
+                risk_rejections.append(
+                    _risk_rejection(
+                        trade_date,
+                        candidate.symbol,
+                        "BUY",
+                        list(allocation.reason_codes),
+                    )
+                )
+                continue
+            pending_buys[candidate.symbol] = PendingBuy(
+                candidate,
+                trade_date,
+                regime,
+                allocation.rounded_weight,
+            )
+
+        for symbol, row in day_rows.items():
+            close = _number(row.get("close"))
+            if close > 0:
+                last_close[symbol] = close
+        closing_equity = cash + sum(
+            position.quantity * last_close.get(symbol, position.average_cost)
+            for symbol, position in positions.items()
+        )
+        equity_records.append(
+            {
+                "trade_date": trade_date.isoformat(),
+                "cash": cash,
+                "market_value": closing_equity - cash,
+                "equity": closing_equity,
+                "positions": len(positions),
+                "regime": regime.value,
+            }
+        )
+
+    for pending in pending_buys.values():
+        unfilled.append(
+            _unfilled(pending.signal_date, pending.candidate.symbol, "BUY", "NO_NEXT_TRADING_DAY")
+        )
+
+    return _write_outputs(
+        output_dir,
+        initial_cash,
+        equity_records,
+        trades,
+        unfilled,
+        risk_rejections,
+    )
+
+
+def _prepare_features(
+    bars: pd.DataFrame, trading_rules: dict[str, Any] | None = None
+) -> pd.DataFrame:
+    frame = bars.copy()
+    frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="raise").dt.date
+    for column in ("open", "high", "low", "close", "volume", "amount", "turnover"):
+        if column not in frame:
+            frame[column] = 0.0
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    if "pct_change" not in frame:
+        frame["pct_change"] = frame.groupby("symbol")["close"].pct_change(fill_method=None) * 100
+    frame["pct_change"] = pd.to_numeric(frame["pct_change"], errors="coerce")
+    result = compute_features(
+        frame.sort_values(["symbol", "trade_date"]), trading_rules=trading_rules
+    )
+    if "listing_trading_days" not in result:
+        result["listing_trading_days"] = result.groupby("symbol").cumcount() + 1
+    result["status"] = result.get("status", "active")
+    result["is_st"] = result.get("is_st", 0)
+    return result
+
+
+def _rule_from_row(
+    row: dict[str, Any],
+    symbol: str,
+    trade_date: date,
+    strategy_settings: dict[str, Any],
+) -> PriceLimitRule:
+    list_date_value = row.get("list_date")
+    list_date = (
+        pd.Timestamp(list_date_value).date()
+        if list_date_value is not None and not pd.isna(list_date_value)
+        else None
+    )
+    listing_days_value = row.get("listing_trading_days")
+    listing_days = (
+        int(listing_days_value)
+        if listing_days_value is not None and not pd.isna(listing_days_value)
+        else None
+    )
+    return price_limit_rule(
+        symbol,
+        str(row.get("name") or symbol),
+        trade_date,
+        list_date,
+        listing_days,
+        strategy_settings.get("trading_rules"),
+    )
+
+
+def _snapshots(day: pd.DataFrame, trade_date: date) -> pd.DataFrame:
+    frame = day.copy()
+    previous = frame["close"] / (1 + frame["pct_change"] / 100)
+    frame["price"] = frame["close"]
+    frame["prev_close"] = frame.get("preclose", previous)
+    frame["name"] = frame.get("name", frame["symbol"])
+    frame["event_time"] = _event_time(trade_date, 15, 0).isoformat()
+    frame["is_suspended"] = ((frame["volume"] <= 0) | (frame["close"] <= 0)).astype(int)
+    frame["limit_up"] = None
+    frame["limit_down"] = None
+    frame["volume_ratio"] = frame.get("volume_ratio", 0.0)
+    frame["data_source"] = frame.get("data_source", "daily_proxy")
+    return frame[
+        [
+            "symbol",
+            "name",
+            "event_time",
+            "price",
+            "prev_close",
+            "open",
+            "high",
+            "low",
+            "volume",
+            "amount",
+            "turnover",
+            "pct_change",
+            "volume_ratio",
+            "limit_up",
+            "limit_down",
+            "is_suspended",
+            "data_source",
+        ]
+    ]
+
+
+def _regime(
+    day: pd.DataFrame,
+    equity: float,
+    historical_peak: float,
+    consecutive_loss_days: int,
+    risk_settings: dict[str, Any],
+) -> MarketRegime:
+    returns = pd.to_numeric(day["pct_change"], errors="coerce")
+    volatility = returns.std(ddof=0) / 100 if len(returns.dropna()) else 0.0
+    metrics = {
+        "index_above_ma20_ratio": float((day["close"] > day["ma20"]).mean()),
+        "market_up_ratio": float((returns > 0).mean()),
+        "limit_down_count": int((returns <= -9.5).sum()),
+        "market_volatility": float(volatility),
+        "consecutive_loss_days": consecutive_loss_days,
+        "system_drawdown": (max(0.0, 1 - equity / historical_peak) if historical_peak > 0 else 0.0),
+        "kill_switch": False,
+        "all_data_sources_down": False,
+    }
+    return classify_regime(
+        metrics,
+        max_drawdown_halt=float(risk_settings["max_drawdown_halt"]),
+        consecutive_loss_limit=int(risk_settings["consecutive_loss_days"]),
+    ).regime
+
+
+def _consecutive_loss_days(
+    equity_records: list[dict[str, Any]], initial_cash: float, current_equity: float
+) -> int:
+    values = [initial_cash, *(float(row["equity"]) for row in equity_records), current_equity]
+    count = 0
+    for previous, current in zip(reversed(values[:-1]), reversed(values[1:]), strict=True):
+        if current >= previous:
+            break
+        count += 1
+    return count
+
+
+def _fees(value: float, side: Side, config: dict[str, Any]) -> float:
+    commission = max(float(config["minimum_commission"]), value * float(config["commission_rate"]))
+    transfer = value * float(config["transfer_fee_rate"])
+    stamp = value * float(config["stamp_tax_rate_sell"]) if side == Side.SELL else 0.0
+    return commission + transfer + stamp
+
+
+def _number(value: Any) -> float:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return numeric if np.isfinite(numeric) else 0.0
+
+
+def _mark_price(
+    symbol: str,
+    day_rows: dict[str, dict[str, Any]],
+    last_close: dict[str, float],
+    fallback: float,
+) -> float:
+    row = day_rows.get(symbol)
+    price = _number(row.get("close")) if row else 0.0
+    return price or last_close.get(symbol, fallback)
+
+
+def _open_mark_price(
+    symbol: str,
+    day_rows: dict[str, dict[str, Any]],
+    last_close: dict[str, float],
+    fallback: float,
+) -> float:
+    row = day_rows.get(symbol)
+    price = _number(row.get("open")) if row else 0.0
+    return price or last_close.get(symbol, fallback)
+
+
+def _event_time(trade_date: date, hour: int, minute: int) -> datetime:
+    return datetime.combine(trade_date, time(hour, minute), tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def _unfilled(trade_date: date, symbol: str, side: str, reason: str) -> dict[str, Any]:
+    return {
+        "trade_date": trade_date.isoformat(),
+        "symbol": symbol,
+        "side": side,
+        "reason": reason,
+    }
+
+
+def _risk_rejection(trade_date: date, symbol: str, side: str, reasons: list[str]) -> dict[str, Any]:
+    return {
+        "trade_date": trade_date.isoformat(),
+        "symbol": symbol,
+        "side": side,
+        "reasons": "；".join(reasons),
+    }
+
+
+def _merged(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merged(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def _write_outputs(
+    output_dir: Path,
+    initial_cash: float,
+    equity_records: list[dict[str, Any]],
+    trades: list[dict[str, Any]],
+    unfilled: list[dict[str, Any]],
+    risk_rejections: list[dict[str, Any]],
+) -> dict[str, Any]:
+    equity = pd.DataFrame(equity_records)
+    equity["trade_date"] = pd.to_datetime(equity["trade_date"])
+    equity = equity.set_index("trade_date")
+    equity["daily_return"] = (
+        equity["equity"]
+        .pct_change(fill_method=None)
+        .fillna(equity["equity"].iloc[0] / initial_cash - 1)
+    )
+    equity["drawdown"] = equity["equity"] / equity["equity"].cummax() - 1
+    daily_returns = equity["daily_return"]
+    trade_columns = [
+        "symbol",
+        "signal_date",
+        "entry_date",
+        "exit_date",
+        "entry",
+        "exit",
+        "quantity",
+        "entry_fees",
+        "exit_fees",
+        "pnl",
+        "return",
+        "holding_days",
+    ]
+    trade_frame = pd.DataFrame(trades, columns=trade_columns)
+    trade_returns = (
+        pd.to_numeric(trade_frame["return"], errors="coerce")
+        if not trade_frame.empty
+        else pd.Series(dtype=float)
+    )
+    periods = max(1, len(equity) - 1)
+    total_return = float(equity["equity"].iloc[-1] / initial_cash - 1)
+    annualized = (
+        float((equity["equity"].iloc[-1] / initial_cash) ** (252 / periods) - 1)
+        if equity["equity"].iloc[-1] > 0
+        else -1.0
+    )
+    daily_std = float(daily_returns.std(ddof=1)) if len(daily_returns) > 1 else 0.0
+    downside = daily_returns[daily_returns < 0]
+    downside_std = float(downside.std(ddof=1)) if len(downside) > 1 else 0.0
+    max_drawdown = float(equity["drawdown"].min())
+    wins = trade_returns[trade_returns > 0]
+    losses = trade_returns[trade_returns < 0]
+    monthly = equity["equity"].resample("ME").last().pct_change(fill_method=None)
+    if len(monthly):
+        monthly.iloc[0] = equity["equity"].resample("ME").last().iloc[0] / initial_cash - 1
+    metrics = {
+        "total_return": total_return,
+        "annualized_return": annualized,
+        "max_drawdown": max_drawdown,
+        "sharpe": float(daily_returns.mean() / daily_std * np.sqrt(252)) if daily_std else 0.0,
+        "sortino": (
+            float(daily_returns.mean() / downside_std * np.sqrt(252)) if downside_std else 0.0
+        ),
+        "calmar": annualized / abs(max_drawdown) if max_drawdown else 0.0,
+        "win_rate": float((trade_returns > 0).mean()) if len(trade_returns) else 0.0,
+        "profit_loss_ratio": (
+            float(wins.mean() / abs(losses.mean())) if len(wins) and len(losses) else 0.0
+        ),
+        "trade_count": len(trades),
+        "average_holding_days": (
+            float(trade_frame["holding_days"].mean()) if not trade_frame.empty else 0.0
+        ),
+        "max_consecutive_wins": _max_run(trade_returns > 0),
+        "max_consecutive_losses": _max_run(trade_returns < 0),
+        "unfilled_count": len(unfilled),
+        "risk_rejection_count": len(risk_rejections),
+        "trading_days": len(equity),
+        "daily_proxy": True,
+        "backtest_mode": "DAILY_PROXY",
+        "lookahead_free": True,
+        "temporal_integrity_scope": "信号、入场、退出和组合估值时序",
+        "entry_uses_next_open_only": True,
+        "point_in_time_universe": False,
+        "survivorship_bias": True,
+        "future_adjustment_factor_used": False,
+        "signal_timing": "D日收盘后",
+        "entry_timing": "D+1交易日开盘",
+        "earliest_exit_timing": "D+2交易日开盘",
+        "data_quality": "仅使用输入 daily_bars；未重建历史成分股时存在幸存者偏差",
+        "limitations": (
+            "无穿越日线代理不复现 14:25 尾盘买入：D 日收盘后产生信号，D+1 开盘买入，"
+            "最早 D+2 开盘卖出；无法还原盘中路径、封单队列、部分成交和真实竞价价格"
+        ),
+    }
+    trade_frame.to_csv(output_dir / "trades.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(unfilled, columns=["trade_date", "symbol", "side", "reason"]).to_csv(
+        output_dir / "unfilled.csv", index=False, encoding="utf-8-sig"
+    )
+    pd.DataFrame(
+        risk_rejections,
+        columns=["trade_date", "symbol", "side", "reasons"],
+    ).to_csv(output_dir / "risk_rejections.csv", index=False, encoding="utf-8-sig")
+    equity.reset_index().to_csv(output_dir / "equity.csv", index=False, encoding="utf-8-sig")
+    monthly.rename("return").to_csv(output_dir / "monthly_returns.csv", encoding="utf-8-sig")
+    (output_dir / "metrics.json").write_text(
+        json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    figure, axes = plt.subplots(2, 1, figsize=(10, 7), sharex=True)
+    axes[0].plot(equity.index, equity["equity"])
+    axes[0].axhline(initial_cash, color="grey", linewidth=0.8, linestyle="--")
+    axes[0].set_title("Portfolio Equity Curve")
+    axes[1].fill_between(equity.index, equity["drawdown"].to_numpy(), 0)
+    axes[1].set_title("Drawdown")
+    figure.tight_layout()
+    figure.savefig(output_dir / "equity_drawdown.png", dpi=140)
+    plt.close(figure)
+    return metrics
+
+
+def _max_run(mask: pd.Series) -> int:
+    best = current = 0
+    for value in mask:
+        current = current + 1 if bool(value) else 0
+        best = max(best, current)
+    return best

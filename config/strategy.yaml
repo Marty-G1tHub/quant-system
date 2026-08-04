@@ -1,0 +1,28 @@
+name: tail_limit_relay_v1
+mode: realtime
+daily_proxy: false
+max_candidates: 3
+minimum_score: 60.0
+exclude_bse: true
+minimum_listing_days: 60
+backtest_warmup_trading_days: 120
+minimum_amount: 100000000.0
+near_limit_ratio: 0.985
+one_word_max_turnover: 0.5
+max_consecutive_limit_ups: 5
+weights:
+  market: 15.0
+  trend: 15.0
+  price_action: 25.0
+  liquidity: 20.0
+  sector: 15.0
+  quality: 10.0
+position:
+  allocation_mode: RANK_PRIORITY
+  max_holdings: 3
+  per_symbol_target: 0.30
+  per_symbol_absolute_max: 0.35
+  max_total_exposure: 0.90
+  min_cash_ratio: 0.10
+  neutral_multiplier: 0.50
+  risk_off_multiplier: 0.0

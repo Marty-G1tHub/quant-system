@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=80", "wheel>=0.46"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quant-system"
+version = "0.3.10"
+description = "Windows 本地 A 股低频尾盘策略、Paper 模拟交易与复盘系统"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = {text = "MIT"}
+dependencies = [
+  "akshare==1.18.74",
+  "baostock==0.9.3",
+  "fastapi==0.140.0",
+  "matplotlib==3.11.1",
+  "numpy==2.5.1",
+  "pandas==3.0.3",
+  "pydantic==2.13.4",
+  "PyYAML==6.0.3",
+  "requests==2.34.2",
+  "uvicorn==0.51.0",
+]
+
+[project.optional-dependencies]
+dev = ["black==26.5.1", "httpx2==2.9.1", "mypy==2.3.0", "pytest==9.1.1", "pytest-cov==7.1.0", "ruff==0.15.22"]
+
+[project.scripts]
+quant-system = "quant_system.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+quant_system = ["web/static/*"]
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+addopts = "-q --strict-markers"
+testpaths = ["tests"]
+markers = ["network: calls public data sources", "integration: integration tests"]

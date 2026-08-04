@@ -1,0 +1,7 @@
+mode: DAILY_PROXY
+minute_interval: 1m
+minimum_intraday_coverage_ratio: 0.99
+participation_rate: 0.05
+queue_model: CONSERVATIVE
+allow_mode_fallback: false
+result_root_by_mode: true

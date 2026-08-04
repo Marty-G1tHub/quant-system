@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from quant_system.constants import MarketRegime, Side
+from quant_system.risk import RiskEngine
+
+CONFIG = {
+    "minimum_order_value": 2_000.0,
+    "minimum_available_cash": 10_000.0,
+    "data_max_age_seconds": 180,
+    "max_daily_orders": 10,
+    "max_new_exposure_ratio": 0.60,
+    "max_daily_turnover_ratio": 1.0,
+    "max_daily_loss_ratio": 0.03,
+    "max_drawdown_halt": 0.12,
+    "max_chase_ratio": 0.005,
+    "max_slippage_ratio": 0.01,
+    "position": {
+        "max_holdings": 3,
+        "per_symbol_absolute_max": 0.35,
+        "max_total_exposure": 0.90,
+    },
+}
+NOW = datetime(2026, 7, 27, 14, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def _decision(**state: object):
+    return RiskEngine.evaluate_constraints(
+        CONFIG,
+        Side.BUY,
+        1_000,
+        20.0,
+        {"cash": 500_000.0, "market_value": 200_000.0, "equity": 1_000_000.0},
+        MarketRegime.NEUTRAL,
+        NOW,
+        NOW,
+        **state,
+    )
+
+
+def test_position_and_account_limits_allow_safe_order() -> None:
+    decision = _decision(
+        current_symbol_value=100_000.0,
+        position_count=2,
+        daily_buy_value=100_000.0,
+        daily_turnover_value=100_000.0,
+        opening_equity=1_000_000.0,
+        peak_equity=1_000_000.0,
+        quote_price=20.0,
+    )
+
+    assert decision.allowed is True
+
+
+def test_account_limits_reject_unsafe_order() -> None:
+    decision = _decision(
+        current_symbol_value=340_000.0,
+        position_count=3,
+        daily_buy_value=590_000.0,
+        daily_turnover_value=990_000.0,
+        opening_equity=1_040_000.0,
+        peak_equity=1_200_000.0,
+        quote_price=19.0,
+    )
+
+    assert decision.allowed is False
+    assert "单只股票仓位超过绝对上限" in decision.reasons
+    assert "超过单日最大新增仓位" in decision.reasons
+    assert "超过单日最大成交金额" in decision.reasons
+    assert "达到单日最大亏损" in decision.reasons
+    assert "达到最大回撤熔断线" in decision.reasons
+    assert "超过最大追价比例" in decision.reasons
+    assert "超过最大允许滑点" in decision.reasons
+
+
+def test_sell_quantity_must_not_exceed_sellable() -> None:
+    decision = RiskEngine.evaluate_constraints(
+        CONFIG,
+        Side.SELL,
+        1_000,
+        20.0,
+        {"cash": 50_000.0, "market_value": 20_000.0, "equity": 70_000.0},
+        MarketRegime.NEUTRAL,
+        NOW,
+        NOW,
+        available_quantity=900,
+    )
+
+    assert decision.allowed is False
+    assert "委托数量超过 T+1 可卖数量" in decision.reasons
