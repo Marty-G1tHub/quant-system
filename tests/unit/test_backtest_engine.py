@@ -222,3 +222,11 @@ def test_annualization_uses_number_of_return_periods(tmp_path: Path) -> None:
     metrics = _run(_bars(), tmp_path)
     expected = (1 + float(metrics["total_return"])) ** (252 / int(metrics["trading_days"])) - 1
     assert float(metrics["annualized_return"]) == pytest.approx(expected)
+
+
+def test_metrics_include_statistical_credibility_fields(tmp_path: Path) -> None:
+    metrics = _run(_bars(), tmp_path)
+    low, high = metrics["win_rate_ci95"]
+    assert 0.0 <= low <= high <= 1.0
+    assert "probabilistic_sharpe_ratio" in metrics
+    assert any("笔交易" in text for text in metrics["sample_warnings"])

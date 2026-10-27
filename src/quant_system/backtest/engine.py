@@ -14,6 +14,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from quant_system.backtest.stats import (
+    probabilistic_sharpe_ratio,
+    sample_size_warnings,
+    wilson_interval,
+)
 from quant_system.constants import LOT_SIZE, MarketRegime, Side
 from quant_system.features import compute_features
 from quant_system.risk import RiskEngine
@@ -677,6 +682,10 @@ def _event_time(trade_date: date, hour: int, minute: int) -> datetime:
     return datetime.combine(trade_date, time(hour, minute), tzinfo=ZoneInfo("Asia/Shanghai"))
 
 
+def _finite_or_none(value: float) -> float | None:
+    return float(value) if np.isfinite(value) else None
+
+
 def _volume_cap(prior_volume_shares: float, participation_rate: float) -> int:
     """按上一交易日成交量（股）和参与率计算本笔最多可成交的股数（向下取整到 100 股）。"""
 
@@ -806,6 +815,12 @@ def _write_outputs(
         "unfilled_count": len(unfilled),
         "risk_rejection_count": len(risk_rejections),
         "capacity_limited_count": len(capacity_events),
+        "win_rate_ci95": [
+            round(value, 4)
+            for value in wilson_interval(int((trade_returns > 0).sum()), len(trade_returns))
+        ],
+        "probabilistic_sharpe_ratio": _finite_or_none(probabilistic_sharpe_ratio(daily_returns)),
+        "sample_warnings": sample_size_warnings(len(trades), len(equity)),
         "trading_days": len(equity),
         "daily_proxy": True,
         "backtest_mode": "DAILY_PROXY",
