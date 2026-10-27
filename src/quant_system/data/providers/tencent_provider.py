@@ -7,13 +7,27 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
-from quant_system.data.normalize import add_metadata, exchange_of, normalize_symbol, numeric
+from quant_system.data.normalize import (
+    add_metadata,
+    exchange_of,
+    normalize_symbol,
+    numeric,
+    volume_to_shares,
+)
 from quant_system.data.providers.base import DataProvider
 from quant_system.data.sector_aggregation import (
     aggregate_sector_strength,
     sector_quote_coverage,
 )
 from quant_system.exceptions import DataProviderError, DataQualityError
+
+
+def _float_or_none(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number else None
 
 
 class TencentProvider(DataProvider):
@@ -91,7 +105,8 @@ class TencentProvider(DataProvider):
             "open": fields[5],
             "high": fields[33],
             "low": fields[34],
-            "volume": fields[36],
+            # 腾讯成交量：主板/创业板为“手”，科创板为“股”；统一换算为“股”
+            "volume": volume_to_shares(_float_or_none(fields[36]), amount, price, fields[2]),
             "amount": amount,
             "turnover": fields[38] if len(fields) > 38 else None,
             "pct_change": fields[32],

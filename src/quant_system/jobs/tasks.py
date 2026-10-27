@@ -16,6 +16,7 @@ from quant_system.constants import MarketRegime, Side
 from quant_system.copilot.feedback import review_pending_copilot
 from quant_system.copilot.job import run_copilot
 from quant_system.data.minute_promotion import promote_minute_staging, report_to_dict
+from quant_system.data.normalize import normalize_volume_to_shares
 from quant_system.data.provider_manager import ProviderManager
 from quant_system.data.providers import SinaMinuteProvider
 from quant_system.data.universe_writer import write_observed_universe_day
@@ -113,6 +114,8 @@ def update_history(
             raise DataQualityError(
                 f"{symbol} 日线没有处于 {start.isoformat()} 至 {end.isoformat()} 的有效记录"
             )
+        # AKShare 日线成交量实际为“手”，BaoStock 为“股”；入库前统一成“股”
+        frame = normalize_volume_to_shares(frame)
         rows = [
             (
                 r.symbol,

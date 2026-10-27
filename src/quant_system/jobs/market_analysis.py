@@ -13,7 +13,7 @@ from quant_system.analysis import (
     analyze_realtime_market,
 )
 from quant_system.clock import iso_now, now, parse_datetime, today
-from quant_system.data.normalize import add_metadata, numeric
+from quant_system.data.normalize import add_metadata, normalize_volume_to_shares, numeric
 from quant_system.data.sector_aggregation import aggregate_sector_strength
 from quant_system.exceptions import DataProviderError, DataQualityError
 from quant_system.jobs.context import AppContext
@@ -546,6 +546,8 @@ def _persist_eod_daily_bars(context: AppContext, frame: pd.DataFrame) -> tuple[i
     valid = close.gt(0) & open_price.gt(0) & high.gt(0) & low.gt(0) & suspended.eq(0)
     rejected = value.loc[~valid].copy()
     value = value.loc[valid].copy()
+    # 入库口径统一为“股”（腾讯/AKShare 主板为手，BaoStock 为股）
+    value = normalize_volume_to_shares(value, price_column="price")
     if not rejected.empty:
         event_time = iso_now()
         rejected_symbols = rejected.get("symbol", pd.Series(dtype="object")).astype(str).tolist()

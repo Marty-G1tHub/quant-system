@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from quant_system.data.normalize import normalize_volume_to_shares
 from quant_system.strategy.trading_rules import limit_prices, price_limit_rule
 
 
@@ -104,6 +105,8 @@ def compute_features(
     missing = required.difference(bars.columns)
     if missing:
         raise ValueError(f"特征输入缺少字段: {sorted(missing)}")
+    # 多数据源成交量单位不一致（手/股），先统一成“股”，避免 volume_ratio 等特征被 100 倍污染
+    bars = normalize_volume_to_shares(bars)
     chunks: list[pd.DataFrame] = []
     for _, source in bars.sort_values(["symbol", "trade_date"]).groupby("symbol", sort=False):
         frame = source.copy()
