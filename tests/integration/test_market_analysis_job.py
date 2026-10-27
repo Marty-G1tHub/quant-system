@@ -209,9 +209,9 @@ def test_price_limit_enrichment_recomputes_invalid_source_limits_and_uses_quote_
         {
             "symbol": ["000001", "688825"],
             "name": ["ST测试", "C长鑫"],
-            "price": [10.5, 136.01],
+            "price": [11.0, 136.01],
             "prev_close": [10.0, 99.0],
-            "high": [10.5, 138.0],
+            "high": [11.0, 138.0],
             "limit_up": [-1.0, -1.0],
             "limit_down": [-1.0, -1.0],
         }
