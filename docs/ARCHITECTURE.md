@@ -1,15 +1,100 @@
-# 架构与关键假设
+# 架构 · 模块 · 数据字典
 
-关键假设：本机 Windows 10/11；Python 版本以本机/当前可用稳定版为准；任务只在交易窗口启动；AKShare 提供公开增强数据，BaoStock 负责稳定的股票基础、行业映射、日线和交易日历，腾讯源端时间戳行情负责 0.3 全市场与五大指数实时分析；盘中覆盖、指数或时滞质量门失败时必须 HALT，不用日线伪装实时数据；默认只使用 PaperBroker，外部实盘 Broker 必须单独安装并通过安全门。
+## 1. 假设
 
-数据流：公开接口 → ProviderManager 限速/重试/切换 → 字段标准化与质量校验 → SQLite/WAL → 今日大盘实时分析 / 盘后分析 → Trading Copilot 证据与可证伪假设 → 无未来值特征 → MarketRegime → 候选过滤/评分 → 信号 → 多层风控 → Broker → 订单/成交/持仓 → 对账/报告/备份。
+- Windows 10/11；Python 3.12–3.13；任务仅在配置窗口启动  
+- **腾讯**：带源端时间戳的盘中/指数/全市场  
+- **BaoStock**：基础、行业、日历、历史日线备用  
+- **AKShare**：涨停池/增强/备用；全市场快照无可靠源端时间 → 盘外拒绝冒充实时  
+- 质量门失败 → **HALT**；默认 Paper；行情 Provider 与 Broker **分离**
 
-时点边界：每次决策先固定唯一 `as_of_time`；实时快照同时满足 `event_time <= as_of_time` 与 `fetched_at <= as_of_time`，15:00 前的日线与指数截止上一已完成交易日，行业映射按 `effective_date` 截止并按 `fetched_at` 再过滤。账户、市场状态、信号、订单和成交查询同样不得越过该时点。无效时间戳不得替换成当前时间，未来或越界记录不得进入交易数据集。
+## 2. 数据流
 
-模块边界：`data` 只处理数据；`copilot` 只生成认知建议且执行权限为 `NONE`；`features` 是纯函数；`strategy` 只筛选和评分；`risk` 返回允许/拒绝及理由；`broker` 负责外部状态机；`jobs` 负责幂等批处理；`reporting` 只读数据库生成产物。回测复用 `compute_features`、候选评分、交易规则和风险约束，并标记 `daily_proxy=true`；代理时序固定为 D 收盘后信号、D+1 开盘入场、最早 D+2 开盘退出。
+```text
+公开接口 → ProviderManager（限速/超时隔离）→ 标准化/质量门 → SQLite/WAL
+  → 大盘分析 / Copilot(只读) → 特征 → Regime → TailLimit → Allocator
+  → 风控 → Broker → 订单状态机 → 对账/报告/备份
+```
 
-数据库设计以 `migrations/` 中已登记的 schema 版本为准。行情表使用自然唯一键幂等更新；信号、订单、成交、风控和任务流水只追加或状态更新，绝不先删后建。所有关键记录含交易日、事件时间、来源和创建/更新时间；索引覆盖日期/代码/订单状态常用查询。
+## 3. 时点
 
-行业强度降级链路为：BaoStock 当前行业映射 → 腾讯逐股公开行情 → 按行业计算成分股涨跌幅中位数、涨跌家数、涨停家数和覆盖率 → `sectors`。这是公开行情的可解释本地代理，不冒充交易所或供应商行业指数；东财行业排行作为独立增强记录，失败不会覆盖本地结果。
+1. 每次决策唯一 `as_of_time`。  
+2. 快照：`event_time ≤ as_of` 且 `fetched_at ≤ as_of`。  
+3. 15:00 前的日线/指数：截止上一已完成交易日。  
+4. 行业映射：`effective_date` + `fetched_at`。  
+5. 无效时间戳不得改写成“现在”。  
 
-主要风险：免费接口字段变化和限流、全市场快照耗时、盘中数据延迟、历史成分股缺失、除权口径混用、涨跌停排队不可成交以及外部交易客户端状态不确定。对应措施是字段契约检查、来源证据文件、原始/复权字段分离、幂等 ID、可终止的数据源隔离进程、分级 Kill Switch、账户 ID 复核和账本对账。早盘退出拆为计划、提交、结果检查和连续竞价兜底，提交状态不视为成交。行情 Provider 与 Broker 委托接口严格分离。
+| 场景 | 规则 |
+|---|---|
+| 14:25 决策 | 仅 `event_time` 且 `receive_time` ≤ 14:25 |
+| 决策后才收到的已结束 K | **不可见** |
+| 14:30 委托 | 不得用 `event_time == 14:30` 结束栏成交 |
+| 14:30 后首根可用 5m | 通常 14:35（`event_time > submitted_at`） |
+
+实现：`data/visibility.py`、`backtest/fill_model.py`。
+
+### 回放冻结
+
+禁止：外部网络、实时 Provider、可变缓存、未冻结视图。  
+链路：已校验数据 → `ReplayManifest`(+hash) → 关网回放 → 只读快照。
+
+| 哈希 | 状态 |
+|---|---|
+| `replay_manifest_hash` | 已实现 |
+| `event_stream_hash` | 接口已备 |
+| `entry_signal_hash` | 仅黄金 fixture |
+
+## 4. 模块（`src/quant_system/`）
+
+| 包 | 职责 | 禁止 |
+|---|---|---|
+| `data` | Provider、分钟、PIT、探测 | 策略/下单 |
+| `database` | SQLite、迁移 | 业务决策 |
+| `features` | 纯特征 | 副作用 I/O |
+| `strategy` | 选股/分配/退出决策/规则/Regime | 直接下单 |
+| `risk` | 风控、Kill | 拉行情 |
+| `broker` | Paper/Replay/External | 行情冒充下单 |
+| `execution` | 状态机、早盘退出 | 改策略分 |
+| `jobs` | 批任务、时间窗 | 静默吞错 |
+| `analysis` / `copilot` | 大盘 / 只读认知 | 交易执行 |
+| `backtest` | 代理、模式、成交、覆盖门 | 隐式降级 |
+| `reporting` / `monitoring` / `web` / `cli` | 报告/Doctor/看板/CLI | 非 Paper 交易 |
+
+日线代理时序：**D 收盘后信号 → D+1 开盘买 → 最早 D+2 开盘卖**。
+
+行业强度：BaoStock 映射 + 腾讯个股 → 本地聚合 → `sectors`（`tencent_local_aggregate`，非官方指数）。
+
+## 5. 数据库
+
+- Schema 以 `migrations/` 为准（001–**011**）  
+- 行情 UPSERT；信号/订单/成交/风控/任务追加或状态更新，不先删后建  
+
+| Ver | 主题 |
+|---|---|
+| 001–003 | 账本行情 / 行业质量 / 市场分析 |
+| 004–005 | Copilot + 后验 |
+| 006–008 | 回测 runs / 订单事件 / 退出计划 |
+| 009–010 | 分钟回放校验 / 分钟暂存 |
+| 011 | PIT：`universe_daily` / `corporate_action_bases` / `sector_membership_history` |
+
+| 表/主题 | 要点 |
+|---|---|
+| `daily_bars` | 成交与涨跌停：`raw_price=1` |
+| `intraday_snapshots` | `event_time`/`fetched_at` 新鲜度 |
+| `signals`/`orders`/`trades` | 意图 / 状态机 / 不可变成交 |
+| `positions.sellable_quantity` | T+1 |
+| `minute_bar_staging` → `minute_bars` | RAW → VALID（晋级后） |
+| `universe_daily` 等 | PIT 成员/ST/停牌/公司行动/行业区间 |
+
+## 6. 分钟晋级
+
+```text
+源 → minute_bar_staging(RAW) → promote-minute-data → minute_bars(VALID)
+```
+
+默认拒 `FETCH_TIME_NOT_ORIGINAL`。未晋级禁止委托与生产级 INTRADAY。  
+VALID 后：`intraday_replay` + ReplayManifest + 可选 `tail_limit`（14:25→14:30）。历史 PIT：`backfill-universe-pit`（BaoStock）。
+
+## 7. 风险对策（摘要）
+
+免费源限流→契约+探测；盘中延迟→HALT；成分缺失→幸存者披露+P1-4；除权混用→原/复权分离；涨跌停排队→保守成交；委托不确定→幂等+查询恢复。

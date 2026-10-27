@@ -213,6 +213,38 @@ class BaoStockProvider(DataProvider):
     def get_daily_bars(self, symbol: str, start: date, end: date, adjust: str = "") -> pd.DataFrame:
         return self._history_bars(symbol, baostock_code(symbol), start, end, adjust)
 
+    def get_daily_status_flags(
+        self, symbol: str, start: date, end: date
+    ) -> pd.DataFrame:
+        """Day-level ST / suspension flags for PIT universe (free BaoStock daily K)."""
+
+        provider_code = baostock_code(symbol)
+        fields = "date,code,isST,tradestatus"
+        with self._session() as bs:
+            frame = self._frame(
+                bs.query_history_k_data_plus(
+                    provider_code,
+                    fields,
+                    start_date=start.isoformat(),
+                    end_date=end.isoformat(),
+                    frequency="d",
+                    adjustflag="3",
+                )
+            )
+        require_columns(frame, {"date", "isST", "tradestatus"}, f"BaoStock {symbol} 日状态")
+        result = pd.DataFrame(
+            {
+                "symbol": normalize_symbol(symbol),
+                "trade_date": pd.to_datetime(frame["date"], errors="coerce").dt.date,
+                "is_st": pd.to_numeric(frame["isST"], errors="coerce").fillna(0).astype(int),
+                # tradestatus: 1=normal trading, 0=suspended (BaoStock convention)
+                "is_suspended": (
+                    pd.to_numeric(frame["tradestatus"], errors="coerce").fillna(1).astype(int) == 0
+                ).astype(int),
+            }
+        )
+        return add_metadata(result.dropna(subset=["trade_date"]), self.name)
+
     def get_intraday_snapshot(self, symbols: list[str] | None = None) -> pd.DataFrame:
         raise DataProviderError("BaoStock 不提供可靠盘中全市场快照，仅作为日线与日历备用源")
 

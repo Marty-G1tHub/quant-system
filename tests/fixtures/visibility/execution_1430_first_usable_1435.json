@@ -1,0 +1,7 @@
+{
+  "scenario": "execution_1430_first_usable_1435",
+  "order_submitted_at": "2026-08-03T14:30:00+08:00",
+  "bar_event_time": "2026-08-03T14:35:00+08:00",
+  "expected_usable": true,
+  "expected_reason": "BAR_USABLE_FOR_FILL"
+}

@@ -133,11 +133,16 @@ def run_daily_proxy_backtest(
     equity_records: list[dict[str, Any]] = []
     order_ids: set[str] = set()
     last_close: dict[str, float] = {}
+    last_names: dict[str, str] = {}
     date_index = {value: index for index, value in enumerate(trade_dates)}
 
     for trade_date in trade_dates:
         day = features[features["trade_date"] == trade_date].copy()
         day_rows = {str(row["symbol"]): row for row in day.to_dict(orient="records")}
+        for symbol_key, row in day_rows.items():
+            name_value = row.get("name")
+            if name_value is not None and str(name_value).strip():
+                last_names[symbol_key] = str(name_value).strip()
         daily_orders = 0
 
         for symbol, position in list(positions.items()):
@@ -194,6 +199,11 @@ def run_daily_proxy_backtest(
             trades.append(
                 {
                     "symbol": symbol,
+                    "name": str(
+                        (day_rows.get(symbol) or {}).get("name")
+                        or last_names.get(symbol)
+                        or ""
+                    ),
                     "signal_date": position.signal_date.isoformat(),
                     "entry_date": position.buy_date.isoformat(),
                     "exit_date": trade_date.isoformat(),
@@ -285,12 +295,26 @@ def run_daily_proxy_backtest(
                 Side.BUY,
                 quantity,
                 entry_price,
-                {"cash": cash, "equity": opening_equity},
+                {
+                    "cash": cash,
+                    "market_value": current_exposure,
+                    "equity": opening_equity,
+                },
                 pending.regime,
                 event_time,
                 event_time,
                 duplicate=client_id in order_ids,
                 daily_order_count=daily_orders,
+                current_symbol_value=0.0,
+                position_count=len(positions),
+                daily_buy_value=0.0,
+                daily_turnover_value=0.0,
+                opening_equity=opening_equity,
+                peak_equity=max(
+                    initial_cash,
+                    opening_equity,
+                    *(float(row["equity"]) for row in equity_records),
+                ),
             )
             if not decision.allowed:
                 risk_rejections.append(
@@ -655,6 +679,7 @@ def _write_outputs(
     daily_returns = equity["daily_return"]
     trade_columns = [
         "symbol",
+        "name",
         "signal_date",
         "entry_date",
         "exit_date",
@@ -668,6 +693,8 @@ def _write_outputs(
         "holding_days",
     ]
     trade_frame = pd.DataFrame(trades, columns=trade_columns)
+    if not trade_frame.empty and "name" in trade_frame.columns:
+        trade_frame["name"] = trade_frame["name"].fillna("").astype(str)
     trade_returns = (
         pd.to_numeric(trade_frame["return"], errors="coerce")
         if not trade_frame.empty

@@ -1,0 +1,17 @@
+{
+  "cleaned_at": "2026-08-05T21:49:13+08:00",
+  "before": {
+    "minute_bar_staging": 0,
+    "minute_bars": 0,
+    "minute_bars_sina_or_reconstructed": 0,
+    "market_data_validations": 0,
+    "corporate_action_minute_promotion": 0
+  },
+  "after": {
+    "minute_bar_staging": 0,
+    "minute_bars": 0,
+    "market_data_validations": 0,
+    "corporate_action_minute_promotion": 0
+  },
+  "note": "Removed Sina minute staging, all minute_bars, market_data_validations, and minute_promotion_resolved prev-close bases. Paper/daily/PIT universe data untouched."
+}

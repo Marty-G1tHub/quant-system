@@ -94,5 +94,12 @@ def test_locked_limit_up_buy_and_limit_down_sell_are_not_filled() -> None:
 def test_unobservable_and_invalid_data_never_fill() -> None:
     future_order = replace(order(), submitted_at=bar().event_time + timedelta(seconds=1))
     result = ConservativeFillModel().evaluate(future_order, bar(), VALID_RESULT)
-    assert result.reason_code == "ORDER_NOT_ACTIVE"
+    assert result.reason_code == "BAR_NOT_AVAILABLE_AT_SUBMIT"
+    assert result.filled_quantity == 0
+
+
+def test_order_at_bar_end_cannot_use_that_bar() -> None:
+    same_end = replace(order(), submitted_at=bar().event_time)
+    result = ConservativeFillModel().evaluate(same_end, bar(), VALID_RESULT)
+    assert result.reason_code == "BAR_NOT_AVAILABLE_AT_SUBMIT"
     assert result.filled_quantity == 0

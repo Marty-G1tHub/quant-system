@@ -4,6 +4,14 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $Python = Join-Path $Root ".venv\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $Python)) { throw "Virtual environment missing; run scripts\install.ps1 first." }
+# Detect broken venv shims (e.g. home Python removed after Codex/tooling cleanup).
+$Probe = & $Python -c "import sys; print(sys.executable)" 2>&1
+if ($LASTEXITCODE -ne 0) {
+    throw ("Virtual environment is broken (python exit $LASTEXITCODE). " +
+        "Re-run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 " +
+        "-Python `"$([Environment]::GetFolderPath('LocalApplicationData'))\Programs\Python\Python312\python.exe`". " +
+        "Detail: $Probe")
+}
 $Runtime = Join-Path $Root "runtime"
 $Logs = Join-Path $Root "logs"
 $PidFile = Join-Path $Runtime "dashboard.json"

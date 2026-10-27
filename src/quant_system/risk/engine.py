@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +34,14 @@ class RiskEngine:
         regime: MarketRegime,
         quote_time: datetime,
         client_order_id: str,
+        *,
+        trade_date: date | None = None,
+        evaluation_time: datetime | None = None,
+        quote_price: float | None = None,
     ) -> RiskDecision:
-        evaluation_time = now()
+        # Ledger day must follow the caller's trade day (historical smoke ≠ wall-clock today).
+        evaluation_time = evaluation_time or now()
+        trade_day = (trade_date or today()).isoformat()
         duplicate = bool(
             self.database.fetch_one(
                 "SELECT order_id FROM orders WHERE client_order_id=? "
@@ -46,7 +52,7 @@ class RiskEngine:
         count = self.database.fetch_one(
             "SELECT COUNT(*) AS n FROM orders WHERE trade_date=? "
             "AND julianday(created_at)<=julianday(?)",
-            (today().isoformat(), evaluation_time.isoformat()),
+            (trade_day, evaluation_time.isoformat()),
         )
         position = self.database.fetch_one(
             "SELECT market_value,sellable_quantity FROM positions WHERE symbol=?", (symbol,)
@@ -56,31 +62,35 @@ class RiskEngine:
             "SELECT COALESCE(SUM(quantity*price),0) AS total,"
             "COALESCE(SUM(CASE WHEN side='BUY' THEN quantity*price ELSE 0 END),0) AS buys "
             "FROM trades WHERE trade_date=? AND julianday(event_time)<=julianday(?)",
-            (today().isoformat(), evaluation_time.isoformat()),
+            (trade_day, evaluation_time.isoformat()),
         )
         opening = self.database.fetch_one(
             "SELECT equity FROM account_snapshots WHERE trade_date=? "
             "AND julianday(event_time)<=julianday(?) "
             "ORDER BY event_time,id LIMIT 1",
-            (today().isoformat(), evaluation_time.isoformat()),
+            (trade_day, evaluation_time.isoformat()),
         )
         peak = self.database.fetch_one(
             "SELECT MAX(equity) AS equity FROM account_snapshots "
             "WHERE julianday(event_time)<=julianday(?)",
             (evaluation_time.isoformat(),),
         )
-        quote = self.database.fetch_one(
-            "SELECT price FROM intraday_snapshots WHERE symbol=? AND trade_date=? "
-            "AND julianday(event_time)<=julianday(?) "
-            "AND julianday(fetched_at)<=julianday(?) "
-            "ORDER BY event_time DESC,id DESC LIMIT 1",
-            (
-                symbol,
-                today().isoformat(),
-                evaluation_time.isoformat(),
-                evaluation_time.isoformat(),
-            ),
-        )
+        resolved_quote_price = quote_price
+        if resolved_quote_price is None:
+            quote = self.database.fetch_one(
+                "SELECT price FROM intraday_snapshots WHERE symbol=? AND trade_date=? "
+                "AND julianday(event_time)<=julianday(?) "
+                "AND julianday(fetched_at)<=julianday(?) "
+                "ORDER BY event_time DESC,id DESC LIMIT 1",
+                (
+                    symbol,
+                    trade_day,
+                    evaluation_time.isoformat(),
+                    evaluation_time.isoformat(),
+                ),
+            )
+            if quote and quote["price"]:
+                resolved_quote_price = float(quote["price"])
         decision = self.evaluate_constraints(
             self.config,
             side,
@@ -100,13 +110,13 @@ class RiskEngine:
             daily_turnover_value=float(turnover["total"]) if turnover else 0.0,
             opening_equity=float(opening["equity"]) if opening else None,
             peak_equity=float(peak["equity"]) if peak and peak["equity"] is not None else None,
-            quote_price=float(quote["price"]) if quote and quote["price"] else None,
+            quote_price=resolved_quote_price,
         )
         self.database.execute(
             "INSERT INTO risk_events(event_time,trade_date,severity,rule_name,symbol,order_id,allowed,details_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
             (
-                iso_now(),
-                today().isoformat(),
+                evaluation_time.isoformat(),
+                trade_day,
                 "INFO" if decision.allowed else "WARN",
                 "pre_trade",
                 symbol,

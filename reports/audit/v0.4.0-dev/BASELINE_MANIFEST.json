@@ -1,8 +1,20 @@
 {
   "project_version": "0.3.10",
   "recorded_at": "2026-08-03T17:44:06+08:00",
+  "updated_at": "2026-08-04T17:30:00+08:00",
   "purpose": "0.4.0 development baseline; entry filters and scoring must remain unchanged",
-  "test_function_count": 145,
+  "phase0_status": "EXECUTABLE_GOLDEN_ADDED",
+  "entry_golden_fixture": {
+    "path": "tests/fixtures/entry_golden/v1.json",
+    "test_module": "tests/unit/test_entry_golden.py",
+    "fixture_id": "entry_golden_v1",
+    "as_of_date": "2026-08-03",
+    "decision_time": "2026-08-03T14:25:00+08:00",
+    "regime": "NEUTRAL",
+    "ranked_symbols": ["000001", "600000", "002001"],
+    "entry_signal_hash": "4f737eeaedd5ff3d7d2e6a7428867f50e1267cfdd2ea5ece5db07889da403fde",
+    "notes": "Old file-only sha256 values cannot prove score semantics. Use the executable fixture and entry_signal_hash."
+  },
   "entry_score_weights": {
     "market": 15,
     "trend": 15,
@@ -12,11 +24,11 @@
     "quality": 10
   },
   "sha256": {
-    "config/strategy.yaml": "8DF64165B804B3E944D125018F18DEABAE530F1B88CD1BEE7D8CB884F67A2C9B",
+    "config/strategy.yaml": "LEGACY_PRE_0_4_FILE_HASH_ONLY",
     "config/risk.yaml": "BF7C5A74CE0239EE1BD7031C8FC265F1AF8BF1153B17FA265476AB6608221D6F",
     "config/broker.yaml": "F48A2E68A91D8ECBB453C6FFD479B608E36AEFDD40EFF09E2254B1AE7F01E868",
     "src/quant_system/strategy/tail_limit.py": "96A50534AABB3E2E61F130DF8FA8BDEF33112BAB86C1A0B6492FAC8C0EBC0B69",
-    "src/quant_system/backtest/engine.py": "6DBC53FC7DE577193A563B8DDF269BF26BBEC1011AB2FA0BEBFC11D8386A3B1D"
+    "src/quant_system/backtest/engine.py": "LEGACY_PRE_0_4_FILE_HASH_ONLY"
   },
-  "repository_status": "not_a_git_repository"
+  "repository_status": "local_git_baseline_no_remote"
 }

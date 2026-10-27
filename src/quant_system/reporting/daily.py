@@ -25,6 +25,7 @@ REPORT_COLUMNS: dict[str, dict[str, str]] = {
     },
     "signals": {
         "symbol": "股票代码",
+        "name": "股票名称",
         "side": "方向",
         "score": "评分",
         "quantity": "数量",
@@ -36,6 +37,7 @@ REPORT_COLUMNS: dict[str, dict[str, str]] = {
     "orders": {
         "order_id": "委托 ID",
         "symbol": "股票代码",
+        "name": "股票名称",
         "side": "方向",
         "quantity": "委托数量",
         "filled_quantity": "成交数量",
@@ -48,6 +50,7 @@ REPORT_COLUMNS: dict[str, dict[str, str]] = {
     "trades": {
         "trade_id": "成交 ID",
         "symbol": "股票代码",
+        "name": "股票名称",
         "side": "方向",
         "quantity": "数量",
         "price": "成交价",
@@ -109,8 +112,25 @@ def generate_daily_report(
         name: pd.DataFrame(database.fetch_all(sql, (trade_date.isoformat(),)))
         for name, sql in queries.items()
     }
+    name_map = {
+        str(row["symbol"]): str(row["name"] or "")
+        for row in database.fetch_all("SELECT symbol,name FROM stock_basic")
+    }
     for name, frame in frames.items():
+        if not frame.empty and "symbol" in frame.columns:
+            if "name" not in frame.columns:
+                frame["name"] = frame["symbol"].map(lambda value: name_map.get(str(value), ""))
+            else:
+                frame["name"] = frame.apply(
+                    lambda row: (
+                        str(row["name"])
+                        if pd.notna(row.get("name")) and str(row.get("name") or "").strip()
+                        else name_map.get(str(row.get("symbol") or ""), "")
+                    ),
+                    axis=1,
+                )
         frame.to_csv(folder / f"{name}.csv", index=False, encoding="utf-8-sig")
+        frames[name] = frame
     account = (
         database.fetch_one(
             "SELECT * FROM account_snapshots WHERE trade_date=? "

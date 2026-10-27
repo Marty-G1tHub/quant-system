@@ -1,0 +1,46 @@
+{
+  "run_id": "TRIAL_RUN_2026-08-05",
+  "checked_at": "2026-08-05T19:07+08:00",
+  "mode": "paper",
+  "live_trading": false,
+  "steps": [
+    {
+      "name": "doctor",
+      "ok": true,
+      "notes": "paper broker ok; akshare/baostock/tencent health ok; scheduler not registered"
+    },
+    {
+      "name": "smoke-test",
+      "ok": true,
+      "market_data_date": "2026-08-05",
+      "symbols": ["000593", "002214", "002348"],
+      "regime": "HALT",
+      "signals": 0,
+      "orders": 0,
+      "universe_pit_gate_active": true,
+      "universe_pit_day_rows": 10745,
+      "report": "reports/2026-08-05/report.html",
+      "notes": "pipeline completed; force_neutral does not override HALT so zero candidates is expected"
+    },
+    {
+      "name": "backtest_DAILY_PROXY",
+      "ok": true,
+      "start": "2026-07-01",
+      "end": "2026-07-15",
+      "trading_days": 11,
+      "trade_count": 0,
+      "output_dir": "reports/backtest/daily_proxy/20260805_190741_2026-07-01_2026-07-15"
+    },
+    {
+      "name": "paper_account",
+      "ok": true,
+      "equity": 1000000.0,
+      "positions": 0
+    }
+  ],
+  "logs": [
+    "runtime/trial_run_doctor.log",
+    "runtime/trial_run_smoke.log",
+    "runtime/trial_run_backtest.log"
+  ]
+}

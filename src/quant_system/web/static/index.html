@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>A 股量化控制台</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.3.10">
+  <link rel="stylesheet" href="/static/app.css?v=0.3.11-name">
 </head>
 <body>
   <div class="app-shell">
@@ -172,7 +172,7 @@
       <section class="view" data-view-panel="selection">
         <article class="panel">
           <div class="panel-head"><div><p class="eyebrow">PORTFOLIO</p><h2>当前持仓</h2></div><span class="source-tag">positions</span></div>
-          <div class="table-wrap"><table><thead><tr><th>代码</th><th>数量</th><th>可卖</th><th>成本</th><th>现价</th><th>市值</th><th>浮盈亏</th><th>最后买入</th></tr></thead><tbody id="positionsBody"></tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>代码 / 名称</th><th>数量</th><th>可卖</th><th>成本</th><th>现价</th><th>市值</th><th>浮盈亏</th><th>最后买入</th></tr></thead><tbody id="positionsBody"></tbody></table></div>
         </article>
         <article class="panel">
           <div class="panel-head"><div><p class="eyebrow">TAIL AUCTION CANDIDATES</p><h2>尾盘候选</h2></div><span class="source-tag">candidates</span></div>
@@ -183,15 +183,15 @@
       <section class="view" data-view-panel="execution">
         <article class="panel">
           <div class="panel-head"><div><p class="eyebrow">SIGNALS</p><h2>交易信号</h2></div><span class="source-tag">signals</span></div>
-          <div class="table-wrap"><table><thead><tr><th>代码</th><th>方向</th><th>评分</th><th>数量</th><th>限价</th><th>状态</th><th>版本</th><th>过期时间</th></tr></thead><tbody id="signalsBody"></tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>代码 / 名称</th><th>方向</th><th>评分</th><th>数量</th><th>限价</th><th>状态</th><th>版本</th><th>过期时间</th></tr></thead><tbody id="signalsBody"></tbody></table></div>
         </article>
         <article class="panel">
           <div class="panel-head"><div><p class="eyebrow">ORDERS</p><h2>委托流水</h2></div><span class="source-tag">orders</span></div>
-          <div class="table-wrap"><table><thead><tr><th>委托 ID</th><th>代码</th><th>方向</th><th>数量 / 成交</th><th>限价 / 均价</th><th>状态</th><th>消息</th><th>时间</th></tr></thead><tbody id="ordersBody"></tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>委托 ID</th><th>代码 / 名称</th><th>方向</th><th>数量 / 成交</th><th>限价 / 均价</th><th>状态</th><th>消息</th><th>时间</th></tr></thead><tbody id="ordersBody"></tbody></table></div>
         </article>
         <article class="panel">
           <div class="panel-head"><div><p class="eyebrow">TRADES</p><h2>成交记录</h2></div><span class="source-tag">trades</span></div>
-          <div class="table-wrap"><table><thead><tr><th>成交 ID</th><th>代码</th><th>方向</th><th>数量</th><th>价格</th><th>佣金</th><th>印花税</th><th>时间</th></tr></thead><tbody id="tradesBody"></tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>成交 ID</th><th>代码 / 名称</th><th>方向</th><th>数量</th><th>价格</th><th>佣金</th><th>印花税</th><th>时间</th></tr></thead><tbody id="tradesBody"></tbody></table></div>
         </article>
       </section>
 
@@ -205,8 +205,8 @@
         <div id="backtestContent">
           <div id="backtestKpis" class="kpi-grid"></div>
           <div class="grid-2 main-grid"><article class="panel"><div class="panel-head"><div><p class="eyebrow">EQUITY & DRAWDOWN</p><h2>资金曲线与回撤</h2></div><span id="backtestRange" class="source-tag">—</span></div><img id="backtestChart" class="backtest-chart" alt="回测资金曲线与回撤"></article><article class="panel"><div class="panel-head"><div><p class="eyebrow">LIMITATIONS</p><h2>时序与数据说明</h2></div><span class="source-tag">lookahead_free</span></div><div id="backtestDisclosure" class="disclosure-grid one-column"></div></article></div>
-          <article class="panel"><div class="panel-head"><div><p class="eyebrow">HOLDING RETURNS</p><h2>模拟买卖与持仓收益</h2></div><span class="source-tag">trades.csv</span></div><div class="table-wrap"><table><thead><tr><th>股票</th><th>信号日</th><th>买入日</th><th>卖出日</th><th>买入 / 卖出</th><th>数量</th><th>持仓交易日</th><th>净收益</th><th>持仓收益率</th></tr></thead><tbody id="backtestTrades"></tbody></table></div></article>
-          <article class="panel"><div class="panel-head"><div><p class="eyebrow">BACKTEST HISTORY</p><h2>历史回测记录</h2></div><span class="source-tag">backtest_runs</span></div><div class="table-wrap"><table><thead><tr><th>运行时间</th><th>请求区间</th><th>状态</th><th>总收益</th><th>最大回撤</th><th>交易数</th><th>操作</th></tr></thead><tbody id="backtestRuns"></tbody></table></div></article>
+          <article class="panel"><div class="panel-head"><div><p class="eyebrow">HOLDING RETURNS</p><h2>模拟买卖与持仓收益</h2></div><span class="source-tag">trades.csv</span></div><div class="table-wrap"><table><thead><tr><th>代码 / 名称</th><th>信号日</th><th>买入日</th><th>卖出日</th><th>买入 / 卖出</th><th>数量</th><th>持仓交易日</th><th>净收益</th><th>持仓收益率</th></tr></thead><tbody id="backtestTrades"></tbody></table></div></article>
+          <article class="panel"><div class="panel-head"><div><p class="eyebrow">BACKTEST HISTORY</p><h2>历史回测记录</h2></div><span class="source-tag">backtest_runs</span></div><div class="table-wrap"><table><thead><tr><th>运行时间</th><th>请求区间</th><th>状态</th><th>总收益</th><th>最大回撤</th><th>交易数</th><th>操作</th><th>删除</th></tr></thead><tbody id="backtestRuns"></tbody></table></div></article>
         </div>
       </section>
 
@@ -223,7 +223,7 @@
           </article>
           <article class="panel">
             <div class="panel-head"><div><p class="eyebrow">RISK AUDIT</p><h2>风控审计</h2></div><span class="source-tag">risk_events</span></div>
-            <div class="table-wrap compact"><table><thead><tr><th>时间</th><th>标的</th><th>规则</th><th>结果</th><th>详情</th></tr></thead><tbody id="riskBody"></tbody></table></div>
+            <div class="table-wrap compact"><table><thead><tr><th>时间</th><th>代码 / 名称</th><th>规则</th><th>结果</th><th>详情</th></tr></thead><tbody id="riskBody"></tbody></table></div>
           </article>
         </div>
       </section>
@@ -255,6 +255,6 @@
     </main>
   </div>
   <div id="loading" class="loading"><div class="spinner"></div><span>读取本地交易数据…</span></div>
-  <script src="/static/app.js?v=0.3.10" defer></script>
+  <script src="/static/app.js?v=0.3.11-name" defer></script>
 </body>
 </html>

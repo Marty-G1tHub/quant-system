@@ -1,0 +1,8 @@
+{
+  "scenario": "decision_1425_receive_after",
+  "decision_time": "2026-08-03T14:25:00+08:00",
+  "event_time": "2026-08-03T14:24:00+08:00",
+  "receive_time": "2026-08-03T14:25:30+08:00",
+  "expected_visible": false,
+  "expected_reason": "RECEIVED_AFTER_DECISION"
+}

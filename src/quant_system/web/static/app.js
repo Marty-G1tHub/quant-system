@@ -110,14 +110,22 @@ function renderSources(rows) {
   el("sourceGrid").innerHTML = rows.map(r => `<div class="source-card"><header><strong>${esc(r.label)}</strong><code>${esc(r.table)}</code></header><div class="source-meta"><span>${num(r.rows,0)} 行 · ${esc(r.providers || "无数据")}</span><span>${time(r.latest)}</span></div></div>`).join("");
 }
 
+function stockLabel(row) {
+  const code = String(row?.symbol ?? row?.code ?? "").trim();
+  const name = String(row?.name ?? row?.stock_name ?? row?.["股票名称"] ?? "").trim();
+  if (!code) return "—";
+  if (!name) return `<strong>${esc(code)}</strong><span class="muted">（无名称）</span>`;
+  return `<strong>${esc(code)}</strong><span>${esc(name)}</span>`;
+}
+
 function renderTables(data) {
-  el("positionsBody").innerHTML = data.positions.map(r => `<tr><td class="symbol"><strong>${esc(r.symbol)}</strong></td><td>${num(r.quantity,0)}</td><td>${num(r.sellable_quantity,0)}</td><td>${num(r.average_cost)}</td><td>${num(r.market_price)}</td><td>${money(r.market_value)}</td><td class="${tone(r.unrealized_pnl)}">${money(r.unrealized_pnl)}</td><td>${esc(r.last_buy_date)}</td></tr>`).join("") || emptyRow(8);
-  el("candidatesBody").innerHTML = data.candidates.map(r => `<tr><td class="symbol"><strong>${esc(r.symbol)}</strong><span>${esc(r.name)}</span></td><td class="score">${num(r.total_score)}</td><td>${num(r.current_price)}</td><td>${num(r.theoretical_limit)}</td><td>${pct(r.recommended_position)}</td><td>${pill(r.auto_order_allowed ? "允许" : "禁止", r.auto_order_allowed ? "allowed" : "blocked")}</td><td>${tags(r.reasons)}</td><td>${tags(r.warnings,true)}</td><td>${time(r.as_of_time)}<br><span class="source-tag">${esc(r.data_source)}</span></td></tr>`).join("") || emptyRow(9);
-  el("signalsBody").innerHTML = data.signals.map(r => `<tr><td class="symbol"><strong>${esc(r.symbol)}</strong></td><td>${pill(r.side)}</td><td class="score">${num(r.score)}</td><td>${num(r.quantity,0)}</td><td>${num(r.limit_price)}</td><td>${pill(r.status)}</td><td>${esc(r.signal_version)}</td><td>${time(r.expires_at)}</td></tr>`).join("") || emptyRow(8);
-  el("ordersBody").innerHTML = data.orders.map(r => `<tr><td><code>${esc(r.order_id)}</code></td><td class="symbol"><strong>${esc(r.symbol)}</strong></td><td>${pill(r.side)}</td><td>${num(r.quantity,0)} / ${num(r.filled_quantity,0)}</td><td>${num(r.limit_price)} / ${num(r.average_price)}</td><td>${pill(r.status)}</td><td>${esc(r.message)}</td><td>${time(r.created_at)}</td></tr>`).join("") || emptyRow(8);
-  el("tradesBody").innerHTML = data.trades.map(r => `<tr><td><code>${esc(r.trade_id)}</code></td><td class="symbol"><strong>${esc(r.symbol)}</strong></td><td>${pill(r.side)}</td><td>${num(r.quantity,0)}</td><td>${num(r.price)}</td><td>${money(r.commission)}</td><td>${money(r.stamp_tax)}</td><td>${time(r.event_time)}</td></tr>`).join("") || emptyRow(8);
+  el("positionsBody").innerHTML = data.positions.map(r => `<tr><td class="symbol">${stockLabel(r)}</td><td>${num(r.quantity,0)}</td><td>${num(r.sellable_quantity,0)}</td><td>${num(r.average_cost)}</td><td>${num(r.market_price)}</td><td>${money(r.market_value)}</td><td class="${tone(r.unrealized_pnl)}">${money(r.unrealized_pnl)}</td><td>${esc(r.last_buy_date)}</td></tr>`).join("") || emptyRow(8);
+  el("candidatesBody").innerHTML = data.candidates.map(r => `<tr><td class="symbol">${stockLabel(r)}</td><td class="score">${num(r.total_score)}</td><td>${num(r.current_price)}</td><td>${num(r.theoretical_limit)}</td><td>${pct(r.recommended_position)}</td><td>${pill(r.auto_order_allowed ? "允许" : "禁止", r.auto_order_allowed ? "allowed" : "blocked")}</td><td>${tags(r.reasons)}</td><td>${tags(r.warnings,true)}</td><td>${time(r.as_of_time)}<br><span class="source-tag">${esc(r.data_source)}</span></td></tr>`).join("") || emptyRow(9);
+  el("signalsBody").innerHTML = data.signals.map(r => `<tr><td class="symbol">${stockLabel(r)}</td><td>${pill(r.side)}</td><td class="score">${num(r.score)}</td><td>${num(r.quantity,0)}</td><td>${num(r.limit_price)}</td><td>${pill(r.status)}</td><td>${esc(r.signal_version)}</td><td>${time(r.expires_at)}</td></tr>`).join("") || emptyRow(8);
+  el("ordersBody").innerHTML = data.orders.map(r => `<tr><td><code>${esc(r.order_id)}</code></td><td class="symbol">${stockLabel(r)}</td><td>${pill(r.side)}</td><td>${num(r.quantity,0)} / ${num(r.filled_quantity,0)}</td><td>${num(r.limit_price)} / ${num(r.average_price)}</td><td>${pill(r.status)}</td><td>${esc(r.message)}</td><td>${time(r.created_at)}</td></tr>`).join("") || emptyRow(8);
+  el("tradesBody").innerHTML = data.trades.map(r => `<tr><td><code>${esc(r.trade_id)}</code></td><td class="symbol">${stockLabel(r)}</td><td>${pill(r.side)}</td><td>${num(r.quantity,0)}</td><td>${num(r.price)}</td><td>${money(r.commission)}</td><td>${money(r.stamp_tax)}</td><td>${time(r.event_time)}</td></tr>`).join("") || emptyRow(8);
   el("jobsBody").innerHTML = data.jobs.map(r => `<tr><td>${esc(r.job_name)}</td><td>${esc(r.trade_date)}</td><td>${pill(r.status)}</td><td>${r.duration_seconds == null ? "—" : `${num(r.duration_seconds)}s`}</td><td>${time(r.started_at)}</td></tr>`).join("") || emptyRow(5);
-  el("riskBody").innerHTML = data.risk_events.map(r => `<tr><td>${time(r.event_time)}</td><td>${esc(r.symbol)}</td><td>${esc(r.rule_name)}</td><td>${pill(r.allowed ? "通过" : "拒绝", r.allowed ? "allowed" : "blocked")}</td><td>${tags(r.details, !r.allowed)}</td></tr>`).join("") || emptyRow(5);
+  el("riskBody").innerHTML = data.risk_events.map(r => `<tr><td>${time(r.event_time)}</td><td class="symbol">${stockLabel(r)}</td><td>${esc(r.rule_name)}</td><td>${pill(r.allowed ? "通过" : "拒绝", r.allowed ? "allowed" : "blocked")}</td><td>${tags(r.details, !r.allowed)}</td></tr>`).join("") || emptyRow(5);
 }
 
 const indexName = (row) => pick(row, ["name", "index_name", "display_name"], row.symbol || "指数");
@@ -324,7 +332,7 @@ function renderBacktests(payload) {
   const selected = payload.selected;
   el("backtestEmpty").classList.toggle("hidden", Boolean(selected));
   el("backtestContent").classList.toggle("hidden", !selected);
-  el("backtestRuns").innerHTML = (payload.runs || []).map(run => `<tr><td>${time(run.started_at)}</td><td>${esc(run.requested_start || "全部")} → ${esc(run.requested_end || "全部")}</td><td>${pill(run.status)}</td><td>${run.metrics ? pct(run.metrics.total_return) : "—"}</td><td>${run.metrics ? pct(run.metrics.max_drawdown) : "—"}</td><td>${run.metrics ? num(run.metrics.trade_count,0) : "—"}</td><td><button class="button ghost backtest-run-button" data-backtest-id="${esc(run.backtest_id)}">查看</button></td></tr>`).join("") || emptyRow(7);
+  el("backtestRuns").innerHTML = (payload.runs || []).map(run => `<tr><td>${time(run.started_at)}</td><td>${esc(run.requested_start || "全部")} → ${esc(run.requested_end || "全部")}</td><td>${pill(run.status)}</td><td>${run.metrics ? pct(run.metrics.total_return) : "—"}</td><td>${run.metrics ? pct(run.metrics.max_drawdown) : "—"}</td><td>${run.metrics ? num(run.metrics.trade_count,0) : "—"}</td><td><button class="button ghost backtest-run-button" data-backtest-id="${esc(run.backtest_id)}">查看</button></td><td><button class="button ghost danger backtest-delete-button" data-backtest-delete="${esc(run.backtest_id)}">删除</button></td></tr>`).join("") || emptyRow(8);
   if (!selected) return;
   const m = selected.metrics || {};
   el("backtestKpis").innerHTML = [
@@ -338,7 +346,7 @@ function renderBacktests(payload) {
   el("backtestRange").textContent = `${selected.requested_start || selected.input_start || "—"} → ${selected.requested_end || selected.input_end || "—"}`;
   const chart = el("backtestChart"); chart.src = selected.chart_url ? `${selected.chart_url}?t=${Date.now()}` : ""; chart.classList.toggle("hidden", !selected.chart_url);
   el("backtestDisclosure").innerHTML = `<section><h3>严格时序</h3><div class="fingerprint"><span>信号 ${esc(m.signal_timing)}</span><span>入场 ${esc(m.entry_timing)}</span><span>最早退出 ${esc(m.earliest_exit_timing)}</span><code>daily_proxy=${esc(m.daily_proxy)} · lookahead_free=${esc(m.lookahead_free)}</code></div></section><section><h3>限制</h3><p class="market-summary">${esc(m.limitations || "暂无说明")}</p><div class="tags"><span class="tag warn">历史成分股未重建：${m.survivorship_bias ? "存在幸存者偏差" : "否"}</span></div></section>`;
-  el("backtestTrades").innerHTML = (selected.trades || []).map(row => `<tr><td class="symbol"><strong>${esc(row.symbol)}</strong></td><td>${esc(row.signal_date)}</td><td>${esc(row.entry_date)}</td><td>${esc(row.exit_date)}</td><td>${num(row.entry)} / ${num(row.exit)}</td><td>${num(row.quantity,0)}</td><td>${num(row.holding_days,0)}</td><td class="${tone(row.pnl)}">${money(row.pnl)}</td><td class="${tone(row.return)}">${pct(row.return)}</td></tr>`).join("") || emptyRow(9, "该区间没有完成交易；系统不会为凑交易而降低阈值。");
+  el("backtestTrades").innerHTML = (selected.trades || []).map(row => `<tr><td class="symbol">${stockLabel(row)}</td><td>${esc(row.signal_date)}</td><td>${esc(row.entry_date)}</td><td>${esc(row.exit_date)}</td><td>${num(row.entry)} / ${num(row.exit)}</td><td>${num(row.quantity,0)}</td><td>${num(row.holding_days,0)}</td><td class="${tone(row.pnl)}">${money(row.pnl)}</td><td class="${tone(row.return)}">${pct(row.return)}</td></tr>`).join("") || emptyRow(9, "该区间没有完成交易；系统不会为凑交易而降低阈值。");
 }
 
 async function loadBacktests(backtestId=null, showLoading=true) {
@@ -350,6 +358,25 @@ async function loadBacktests(backtestId=null, showLoading=true) {
     renderBacktests(payload);
   } catch (error) { showActionStatus(`回测结果读取失败：${error.message}`, "failed"); }
   finally { if (showLoading) el("loading").classList.add("hidden"); }
+}
+
+async function deleteBacktest(backtestId) {
+  if (!backtestId) return;
+  if (!window.confirm(`确认删除回测记录 ${backtestId.slice(0, 8)}…？\n将同时删除对应报告目录，且不可恢复。`)) return;
+  try {
+    if (!state.actionToken) await loadActions();
+    const response = await fetch(`/api/backtests/${encodeURIComponent(backtestId)}`, {
+      method: "DELETE",
+      headers: { "X-Quant-Action-Token": state.actionToken },
+      cache: "no-store",
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+    showActionStatus(`已删除回测 ${backtestId.slice(0, 8)}…`, "success");
+    await loadBacktests(null, true);
+  } catch (error) {
+    showActionStatus(`删除回测失败：${error.message}`, "failed");
+  }
 }
 
 function render(data) {
@@ -501,6 +528,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   el("backtestStart").value = defaultStartDate.toISOString().slice(0, 10);
   el("reloadBacktests").addEventListener("click", () => loadBacktests(null, true));
   document.addEventListener("click", event => {
+    const deleteButton = event.target.closest("[data-backtest-delete]");
+    if (deleteButton) { deleteBacktest(deleteButton.dataset.backtestDelete); return; }
     const backtestButton = event.target.closest("[data-backtest-id]");
     if (backtestButton) { loadBacktests(backtestButton.dataset.backtestId, true); return; }
     const actionButton = event.target.closest("[data-action]");

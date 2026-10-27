@@ -133,11 +133,14 @@ class ReplayBroker(Broker):
         if self._clock is not None and point.receive_time < self._clock:
             raise ValueError("REPLAY_EVENT_OUT_OF_ORDER")
         self._clock = point.receive_time
+        # T+1 unlock is session-date based for all holdings, not only the bar symbol
+        # (multi-name streams may unlock A only after B's first bar otherwise).
+        for held in self._positions.values():
+            if held.last_buy_date < point.trade_date:
+                held.sellable_quantity = held.quantity
         position = self._positions.get(point.symbol)
         if position is not None:
             position.market_price = point.close
-            if position.last_buy_date < point.trade_date:
-                position.sellable_quantity = position.quantity
         changed: list[dict[str, Any]] = []
         validation = validate_market_point(
             point,

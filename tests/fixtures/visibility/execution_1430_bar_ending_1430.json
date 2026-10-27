@@ -1,0 +1,7 @@
+{
+  "scenario": "execution_1430_bar_ending_1430",
+  "order_submitted_at": "2026-08-03T14:30:00+08:00",
+  "bar_event_time": "2026-08-03T14:30:00+08:00",
+  "expected_usable": false,
+  "expected_reason": "BAR_NOT_AVAILABLE_AT_SUBMIT"
+}

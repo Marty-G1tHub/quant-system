@@ -1,5 +1,52 @@
 # 免费数据接口实测记录
 
+> **维护规则**：结论与哈希留在本文。2026-09 整理后，`runtime/api_probes/` 旧 JSON 已从磁盘删除，下文路径仅作历史记录。限制见 [DATA.md](DATA.md)。
+
+## 2026-08-05 历史 PIT 免费源选型（设计结论，非本机新探测）
+
+用于 `backfill-universe-pit` 的免费源优先级（准确 > 覆盖）：
+
+| 用途 | 选定源 | 接口 | 备注 |
+|---|---|---|---|
+| 在市成员（含退市） | BaoStock | `query_stock_basic` → ipoDate/outDate/status | 优于“仅当前 active 列表”倒填 |
+| 当日 ST | BaoStock 日线 | `isST` | 经 `get_daily_status_flags` |
+| 当日停牌 | BaoStock 日线 | `tradestatus`（0=停牌） | 同上 |
+| 行业历史 | BaoStock industry(date) | 可选增强 | 分类偏静态，不单独宣称完整成分史 |
+| 指数历史成分 | 未选 | — | 全 A 池不应用指数成分冒充 |
+
+新浪/腾讯不提供可追溯全 A 成员历史；AKShare 指数成分多为最新或有限历史，**不作为本阶段 PIT 主源**。
+
+## 2026-08-04 链路质量测速报告（自动归档）
+
+执行：`python -m quant_system probe-apis`。每个端点现记录 `elapsed_ms`，并自动写入：
+
+- `reports/link_speed/{run_id}/speed_report.html|json|latency_chart.png|history_trend.png`
+- `reports/link_speed/latest/`
+- `reports/link_speed/history.jsonl`、`history_trend.png`
+
+### 第 1 次（`2026-08-04T181305_0800_cf25d6fbce15`）
+
+| Provider | 结果 | 备注 |
+|---|---|---|
+| BaoStock | 全部成功 | 最慢 `get_sector_mapping` ≈ 37.9 s |
+| 腾讯 | 全部成功 | 快照/指数约 0.18–0.19 s |
+| AKShare | 失败 | 当时 `mini-racer` 安装残缺，`import akshare` 失败 |
+
+汇总：success 9 / fail 5 / skip 1，成功率 60%，总耗时 62.8 s。
+
+### 第 2 次（`2026-08-04T225420_0800_92bc46b93c40`，修复 mini-racer 后）
+
+| Provider | 结果 | 备注 |
+|---|---|---|
+| BaoStock | 全部成功 | 最慢 `get_sector_mapping` ≈ 58.4 s（5203 行） |
+| 腾讯 | 全部成功 | 快照/指数约 0.19–0.20 s |
+| AKShare | 部分成功 | health/日历/涨停池成功；`get_daily_bars` 与 `get_sector_strength` 远端 `RemoteDisconnected` |
+
+汇总：success 12 / fail 2 / skip 1，成功率 **80%**，总耗时 83.2 s。  
+`mini-racer==0.14.1` 已强制重装并通过 `from py_mini_racer import MiniRacer`。
+
+测速归档约定见 [DATA.md](DATA.md) 第 3 节。
+
 ## 2026-08-04 分钟行情专项复验（0.4 第三阶段）
 
 本次只做最小探测，没有批量请求，也没有使用任何证券账户。结论是：当前本机网络下尚无通过生产门禁的免费历史分钟 OHLCV 数据源，因此 `INTRADAY_REALISTIC` 继续 fail-closed，绝不自动降级为 `DAILY_PROXY`。
@@ -11,11 +58,11 @@
 | 腾讯行情 | `TencentProvider.get_market_snapshot()` | 指定股票列表，返回带源端 `event_time` 的累计快照 | 已在既有复验中稳定返回；它是时点快照，不是可回补三个月的完整分钟 K 线 | 继续用于盘中快照和从今天起逐次积累，不伪装成历史分钟线 |
 | 新浪财经 | `CN_MarketDataService.getKLineData` / `SinaMinuteProvider.get_minute_bars()` | `symbol=sh600000,scale=5,ma=no,datalen=1970` | 2026-08-04 实测返回 `day,open,high,low,close,volume,amount`；1,969 根、42 个交易日，最早 2026-06-05 11:05，最新 2026-08-04 11:05；包含 14:25/14:30，不含 09:25 | 作为近期分钟 OHLCV 受限源；只写 `RAW_UNVALIDATED` 暂存表，不能直接用于交易或真实模式回测 |
 
-以上接口均不需要账号、密码、Cookie 或 API Key。只有项目未启用的 i问财语义搜索需要单独 Key；它与基础行情无关。分钟行情的新数据库表保存 `event_time`、`receive_time`、原始价、理论涨跌停价、停牌状态、校验状态和源记录哈希。覆盖门要求同一标的交易日同时具备 14:25 决策点、14:30 后执行点以及下一交易日退出点；覆盖不足会返回结构化原因码并终止真实分钟回测。
+无需账号/Cookie/API Key（未启用的 i问财除外，与基础行情无关）。分钟表保存 event_time/receive_time、原始价、涨跌停、停牌、校验状态与源哈希；覆盖门要求同标的同日具备 14:25 决策、14:30 后执行、次日退出点，否则终止真实分钟回测。
 
-新浪专项限制：返回时间是 K 线结束时间；14:30 提交的订单最早只能使用 14:35 结束栏撮合，禁止使用 14:30 栏。接口不提供源端实际发布时间或历史接收时间，本地后补时只能记录抓取时间并标记 `FETCH_TIME_NOT_ORIGINAL`。5 分钟最大实测深度约 42 个交易日，不满足三个月回测；第一根 09:35 栏不能精确拆分 09:25 集合竞价和 09:30 后连续竞价。因此它不会单独解锁 `INTRADAY_REALISTIC`。
+新浪：时间为 K 线结束时刻；14:30 单最早用 14:35 栏；无源端发布时间→`FETCH_TIME_NOT_ORIGINAL`；深度约 42 交易日；无独立 09:25 → **不单独解锁** INTRADAY。
 
-首次验证日期：2026-07-22；Windows 11；Python 3.12.13；AKShare 1.18.74；BaoStock 00.9.30。执行：`python -m quant_system probe-apis`。原始 JSON 写入 `runtime/api_probe.json`。字段名以下列实测结果为准，适配器会在缺字段时抛出 `DataQualityError`，不会静默返回空表。
+基线探测：2026-07-22；Win11；Py3.12.13；AKShare 1.18.74；BaoStock 00.9.30；`probe-apis`→`runtime/api_probe.json`。缺字段抛 `DataQualityError`，不静默空表。
 
 | 数据源 | 函数 | 用途/参数 | 实际字段（节选） | 时效 | 失败备用 |
 |---|---|---|---|---|---|
@@ -31,7 +78,7 @@
 | 腾讯行情 | `GET https://qt.gtimg.cn/q=sz002208,...` | 指定代码快照，市场前缀加 6 位代码；每批最多 60 只 | `~` 分隔：名称、代码、最新价、昨收、今开、成交量、行情时间、涨跌幅、最高、最低、成交额、换手率等；2026-07-26 实测 3/3 返回 | 盘中实时/休市时为最近收盘 | AKShare `stock_zh_a_spot_em()`；仅在已知候选代码时降级 |
 | 腾讯行情 + 本地聚合 | `TencentProvider.get_sector_strength(mapping)` | 行业强度代理 | 行业代码、名称、成分涨跌幅中位数、上涨/下跌/涨停家数、成分数、行情覆盖率、聚合方法；实测 77 个有效行业 | 随个股行情时点 | 东财行业板块增强；覆盖不足则 HALT |
 
-注意：BaoStock `login()`/`logout()` 每次匿名会话必须成对调用，不需要用户名、密码或注册账号。AKShare、腾讯行情也不需要账号或 API Key。AKShare 全市场快照实测耗时约 68 秒，且没有源端时间戳，因此只在 09:25–11:35、12:55–15:10 且交易日内作为备用；其他时段明确跳过。涨停池和行业接口来自东财底层，批量调用必须串行限速；ProviderManager 默认最小间隔 0.5 秒，生产可提高到 1–2 秒。腾讯主源按 GB18030 解码并使用源端时间戳，不把休市日缓存行情伪装为实时行情；历史日期 smoke-test 会明确以 `simulation_as_of` 跳过“当前时刻新鲜度”检查，且永远使用 PaperBroker。
+注意：BaoStock `login`/`logout` 成对匿名调用。AKShare 全市场快照约 68s、无源端时间戳→仅交易日 09:25–11:35 / 12:55–15:10 备用，其余跳过。东财涨停/行业须限速（默认≥0.5s）。腾讯 GB18030 + 源端时间戳，休市缓存不伪装实时；历史 smoke 用 `simulation_as_of`，永远 Paper。
 
 ## 2026-07-27 复验
 

@@ -15,8 +15,10 @@ from quant_system.clock import iso_now, now, parse_datetime, today
 from quant_system.constants import MarketRegime, Side
 from quant_system.copilot.feedback import review_pending_copilot
 from quant_system.copilot.job import run_copilot
+from quant_system.data.minute_promotion import promote_minute_staging, report_to_dict
 from quant_system.data.provider_manager import ProviderManager
 from quant_system.data.providers import SinaMinuteProvider
+from quant_system.data.universe_writer import write_observed_universe_day
 from quant_system.exceptions import (
     BacktestCapabilityError,
     ConfigurationError,
@@ -240,7 +242,45 @@ def update_minute_data(
         "validation_status": "RAW_UNVALIDATED",
         "receive_time_quality": "FETCH_TIME_NOT_ORIGINAL",
         "usable_for_live_orders": False,
+        "promotable": False,
+        "promotion_note": "staging 默认 RAW_UNVALIDATED；请运行 promote-minute-data（可信 receive_time 门禁）",
     }
+
+
+def promote_minute_data(
+    context: AppContext,
+    symbols: list[str] | None = None,
+    trade_date: date | None = None,
+    dry_run: bool = False,
+    *,
+    allow_untrusted_receive: bool = False,
+) -> dict[str, Any]:
+    """Attempt staging→minute_bars promotion; fail-closed per symbol-day.
+
+    Default rejects FETCH_TIME_NOT_ORIGINAL. With allow_untrusted_receive=True,
+    rebuild receive_time from END bar (+1s) for research/skeleton only.
+    """
+
+    report = promote_minute_staging(
+        context.database,
+        symbols=symbols,
+        trade_dates=[trade_date] if trade_date else None,
+        trading_rules=context.settings.trading_rules,
+        require_trusted_receive_time=not allow_untrusted_receive,
+        dry_run=dry_run,
+    )
+    payload = report_to_dict(report)
+    payload["dry_run"] = dry_run
+    payload["allow_untrusted_receive"] = bool(allow_untrusted_receive)
+    payload["receive_reconstruction"] = bool(allow_untrusted_receive)
+    payload["production_grade_timestamp"] = not allow_untrusted_receive
+    payload["usable_for_intraday"] = report.promoted_rows > 0
+    payload["usable_for_production_intraday"] = (
+        report.promoted_rows > 0
+        and report.rejected_symbol_days == 0
+        and not allow_untrusted_receive
+    )
+    return payload
 
 
 def _record_data_quality(
@@ -530,6 +570,7 @@ def update_reference_data(context: AppContext, days: int = 180) -> dict[str, Any
                 "local_sector_rows": len(local_strength),
             },
         )
+    universe_pit = update_universe_pit(context, trade_date=today())
     return {
         "stock_basic": len(basic_rows),
         "index_bars": len(index_rows),
@@ -540,6 +581,227 @@ def update_reference_data(context: AppContext, days: int = 180) -> dict[str, Any
         "sector_mapping_from_cache": mapping_from_cache,
         "sector_strength_trade_date": expected_sector_date.isoformat(),
         "legacy_non_stocks_reclassified": inactive_reclassified,
+        "universe_pit": universe_pit,
+    }
+
+
+def update_universe_pit(
+    context: AppContext,
+    trade_date: date | None = None,
+) -> dict[str, Any]:
+    """Write a single-day observed PIT snapshot (no multi-day stock_basic backfill)."""
+
+    target = trade_date or today()
+    return write_observed_universe_day(
+        context.database,
+        trade_date=target,
+        observation_time=now(),
+        trading_rules=context.settings.trading_rules,
+        source="observed_asof_local",
+    )
+
+
+def backfill_universe_pit(
+    context: AppContext,
+    start: date,
+    end: date,
+    *,
+    symbols: list[str] | None = None,
+    fetch_daily_status: bool = True,
+    dry_run: bool = False,
+    max_symbols: int | None = None,
+    chunk_size: int = 80,
+    resume: bool = True,
+) -> dict[str, Any]:
+    """Historical universe_daily from free BaoStock membership + optional day flags.
+
+    Accurate free layers:
+    - list/delist from stock_basic (prefer local after update-reference; else BaoStock)
+    - isST/tradestatus from BaoStock daily K when fetch_daily_status=True
+
+    Large windows are written in symbol chunks with progress under runtime/.
+    """
+
+    import logging
+
+    from quant_system.data.baostock_status_bulk import fetch_daily_status_flags_bulk
+    from quant_system.data.universe_backfill import (
+        SOURCE_BAOSTOCK_MEMBERSHIP_STATUS,
+        filter_membership_for_window,
+        load_membership_from_local_basic,
+        membership_from_stock_basic_rows,
+        symbols_already_complete,
+        write_historical_universe_days,
+    )
+
+    logger = logging.getLogger("data")
+    if start > end:
+        raise ValueError("start 不得晚于 end")
+    trade_dates = [
+        date.fromisoformat(str(row["trade_date"]))
+        for row in context.database.fetch_all(
+            "SELECT trade_date FROM trade_calendar WHERE is_open=1 "
+            "AND trade_date>=? AND trade_date<=? ORDER BY trade_date",
+            (start.isoformat(), end.isoformat()),
+        )
+    ]
+    if not trade_dates:
+        raise DataQualityError("区间内无开市交易日，无法回填 universe_daily")
+
+    membership = load_membership_from_local_basic(context.database)
+    if not membership:
+        basic = context.providers.call(
+            "get_stock_basic",
+            provider_names=["baostock"],
+            max_attempts=2,
+            allow_cache=True,
+        )
+        membership = membership_from_stock_basic_rows(basic.to_dict(orient="records"))
+    membership = filter_membership_for_window(membership, start=start, end=end)
+    if symbols:
+        wanted = set(symbols)
+        membership = [row for row in membership if row["symbol"] in wanted]
+    if max_symbols is not None and max_symbols > 0:
+        membership = membership[: int(max_symbols)]
+    if not membership:
+        raise DataQualityError("股票池成员为空，请先 update-reference-data 或检查 --symbols")
+
+    symbol_list = [str(item["symbol"]) for item in membership]
+    skipped: list[str] = []
+    if resume and fetch_daily_status and not dry_run:
+        done = symbols_already_complete(
+            context.database,
+            symbols=symbol_list,
+            trade_dates=trade_dates,
+            source=SOURCE_BAOSTOCK_MEMBERSHIP_STATUS,
+        )
+        if done:
+            skipped = sorted(done)
+            membership = [row for row in membership if row["symbol"] not in done]
+            symbol_list = [str(item["symbol"]) for item in membership]
+
+    if dry_run:
+        return {
+            "dry_run": True,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "trade_days": len(trade_dates),
+            "membership_symbols": len(symbol_list) + len(skipped),
+            "pending_symbols": len(symbol_list),
+            "already_complete_symbols": len(skipped),
+            "chunk_size": int(chunk_size),
+            "source": SOURCE_BAOSTOCK_MEMBERSHIP_STATUS,
+            "note": "未写入；确认后去掉 --dry-run。大区间将分块拉取 BaoStock 日状态。",
+        }
+
+    progress_path = (
+        context.settings.resolve(context.settings.app.paths.runtime)
+        / "universe_backfill_progress.json"
+    )
+    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    total_written = 0
+    status_errors: list[str] = []
+    chunks_done = 0
+    membership_by_symbol = {str(item["symbol"]): item for item in membership}
+    chunk = max(1, int(chunk_size))
+
+    def _write_progress(payload: dict[str, Any]) -> None:
+        progress_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    if not fetch_daily_status:
+        report = write_historical_universe_days(
+            context.database,
+            trade_dates=trade_dates,
+            membership_rows=list(membership_by_symbol.values()),
+            daily_status=None,
+            trading_rules=context.settings.trading_rules,
+            source=SOURCE_BAOSTOCK_MEMBERSHIP_STATUS,
+            require_daily_status=False,
+        )
+        report["status_errors"] = []
+        report["status_error_count"] = 0
+        report["membership_symbols"] = len(membership_by_symbol) + len(skipped)
+        report["already_complete_symbols"] = len(skipped)
+        return report
+
+    for offset in range(0, len(symbol_list), chunk):
+        batch_symbols = symbol_list[offset : offset + chunk]
+        batch_membership = [membership_by_symbol[sym] for sym in batch_symbols]
+        chunk_base = offset
+        chunk_no = chunks_done + 1
+
+        def _progress(
+            i: int,
+            n: int,
+            sym: str,
+            state: str,
+            *,
+            _base: int = chunk_base,
+            _chunk_no: int = chunk_no,
+        ) -> None:
+            if i == 1 or i == n or i % 20 == 0:
+                logger.info(
+                    "universe backfill status %s/%s symbol=%s state=%s chunk=%s",
+                    _base + i,
+                    len(symbol_list),
+                    sym,
+                    state,
+                    _chunk_no,
+                )
+
+        daily_status, errors = fetch_daily_status_flags_bulk(
+            batch_symbols,
+            start,
+            end,
+            sleep_seconds=0.03,
+            on_progress=_progress,
+        )
+        status_errors.extend(errors)
+        report = write_historical_universe_days(
+            context.database,
+            trade_dates=trade_dates,
+            membership_rows=batch_membership,
+            daily_status=daily_status,
+            trading_rules=context.settings.trading_rules,
+            source=SOURCE_BAOSTOCK_MEMBERSHIP_STATUS,
+            require_daily_status=False,
+        )
+        total_written += int(report.get("universe_rows") or 0)
+        chunks_done += 1
+        _write_progress(
+            {
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "trade_days": len(trade_dates),
+                "pending_total": len(symbol_list),
+                "completed_in_run": min(offset + len(batch_symbols), len(symbol_list)),
+                "chunks_done": chunks_done,
+                "universe_rows_written_run": total_written,
+                "status_error_count": len(status_errors),
+                "last_symbols": batch_symbols[:5],
+                "updated_at": iso_now(),
+            }
+        )
+
+    return {
+        "source": SOURCE_BAOSTOCK_MEMBERSHIP_STATUS,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "trade_dates": [d.isoformat() for d in trade_dates],
+        "trade_days": len(trade_dates),
+        "membership_symbols": len(symbol_list) + len(skipped),
+        "processed_symbols": len(symbol_list),
+        "already_complete_symbols": len(skipped),
+        "universe_rows": total_written,
+        "chunks_done": chunks_done,
+        "status_errors": status_errors[:100],
+        "status_error_count": len(status_errors),
+        "progress_path": str(progress_path.resolve()),
+        "fetched_at_semantics": "trade_date_1420_reconstructed",
+        "note": "3个月级回填：分块会话复用；可重复运行 resume 跳过已完整 symbol",
     }
 
 
@@ -904,10 +1166,17 @@ def _index_trend_ratio(
     return float(sum(values) / len(values)) if len(values) == len(expected) else None
 
 
-def _account_risk_metrics(context: AppContext, as_of_time: datetime) -> tuple[int, float]:
+def _account_risk_metrics(
+    context: AppContext,
+    as_of_time: datetime,
+    *,
+    as_of_date: date | None = None,
+) -> tuple[int, float]:
+    # Use signal/quote day so historical_replay does not read through wall-clock today.
+    cutoff = (as_of_date or as_of_time.date()).isoformat()
     completed_days = context.database.fetch_all(
         "SELECT pnl FROM strategy_daily_report WHERE trade_date<? ORDER BY trade_date DESC",
-        (today().isoformat(),),
+        (cutoff,),
     )
     consecutive_losses = 0
     for row in completed_days:
@@ -923,41 +1192,60 @@ def _account_risk_metrics(context: AppContext, as_of_time: datetime) -> tuple[in
     return consecutive_losses, max(0.0, latest_drawdown)
 
 
-def _loss_pause_active(context: AppContext, consecutive_losses: int) -> bool:
+def _loss_pause_active(
+    context: AppContext,
+    consecutive_losses: int,
+    *,
+    as_of_date: date | None = None,
+    persist: bool = True,
+) -> bool:
+    """Return whether new entries should pause after consecutive losses.
+
+    When ``persist`` is False (historical_replay / smoke), compute pause state without
+    writing ``loss_pause_until`` into the shared live paper settings table.
+    """
+
     pause_days = int(context.settings.risk.get("loss_pause_days", 0))
     if pause_days <= 0:
         return False
+    as_of = as_of_date or today()
     setting = context.database.fetch_one(
         "SELECT value FROM system_settings WHERE key='loss_pause_until'"
     )
     pause_until = date.fromisoformat(str(setting["value"])) if setting else None
     threshold = int(context.settings.risk["consecutive_loss_days"])
-    if consecutive_losses >= threshold and (pause_until is None or pause_until < today()):
+    if consecutive_losses >= threshold and (pause_until is None or pause_until < as_of):
         rows = context.database.fetch_all(
             "SELECT trade_date FROM trade_calendar WHERE trade_date>=? AND is_open=1 "
             "ORDER BY trade_date LIMIT ?",
-            (today().isoformat(), pause_days),
+            (as_of.isoformat(), pause_days),
         )
         pause_until = (
             date.fromisoformat(str(rows[-1]["trade_date"]))
             if rows
-            else today() + timedelta(days=pause_days - 1)
+            else as_of + timedelta(days=pause_days - 1)
         )
-        context.database.execute(
-            "INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-            ("loss_pause_until", pause_until.isoformat(), iso_now()),
-        )
-    return pause_until is not None and today() <= pause_until
+        if persist:
+            context.database.execute(
+                "INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                ("loss_pause_until", pause_until.isoformat(), iso_now()),
+            )
+    return pause_until is not None and as_of <= pause_until
 
 
-def _effective_max_holdings(context: AppContext) -> tuple[int, float | None, int]:
+def _effective_max_holdings(
+    context: AppContext,
+    *,
+    as_of_date: date | None = None,
+) -> tuple[int, float | None, int]:
     configured = int(context.settings.strategy["position"]["max_holdings"])
     lookback = int(context.settings.risk.get("win_rate_lookback_days", 20))
+    cutoff = (as_of_date or today()).isoformat()
     rows = context.database.fetch_all(
         "SELECT pnl FROM strategy_daily_report WHERE trades_count>0 AND trade_date<? "
         "ORDER BY trade_date DESC LIMIT ?",
-        (today().isoformat(), lookback),
+        (cutoff, lookback),
     )
     sample_size = len(rows)
     minimum = int(context.settings.risk.get("win_rate_min_days", 10))
@@ -1004,9 +1292,17 @@ def generate_signals(
     context.broker.connect()
     account = context.broker.sync_account()
     signal_time = as_of_time or now()
-    consecutive_losses, system_drawdown = _account_risk_metrics(context, signal_time)
-    loss_pause_active = _loss_pause_active(context, consecutive_losses)
     quote_date = snapshot_trade_date or signal_time.date()
+    consecutive_losses, system_drawdown = _account_risk_metrics(
+        context, signal_time, as_of_date=quote_date
+    )
+    # Historical/smoke must not stamp live loss_pause_until from wall-clock or research runs.
+    loss_pause_active = _loss_pause_active(
+        context,
+        consecutive_losses,
+        as_of_date=quote_date,
+        persist=not historical_replay,
+    )
     if quote_date != signal_time.date() and not historical_replay:
         raise DataQualityError("实时信号的快照交易日必须与 as_of_time 同日")
     snapshots = _snapshots_as_of(
@@ -1017,7 +1313,7 @@ def generate_signals(
     )
     if snapshots.empty:
         raise RuntimeError("当日快照为空，请先运行 update-snapshot")
-    pool_date = pool_trade_date or today()
+    pool_date = pool_trade_date or (quote_date if historical_replay else today())
     pool_symbols = [
         row["symbol"]
         for row in context.database.fetch_all(
@@ -1033,53 +1329,101 @@ def generate_signals(
             or snapshots.sort_values("pct_change", ascending=False)["symbol"].head(100).tolist()
         )
     symbols = list(dict.fromkeys(str(symbol) for symbol in symbols))
-    completed_through = _completed_daily_cutoff(context, quote_date, signal_time)
-    latest = _latest_features(
-        context,
+    from quant_system.data.universe_pit import filter_symbols_for_tail_limit
+
+    universe_filter = filter_symbols_for_tail_limit(
+        context.database,
         symbols,
-        completed_through=completed_through,
-        as_of_time=signal_time,
-        enforce_fetch_cutoff=not historical_replay,
+        trade_date=quote_date,
+        as_of=signal_time,
     )
-    selected_snapshots = snapshots[snapshots["symbol"].isin(symbols)].copy()
-    basic_count = context.database.fetch_one(
-        f"SELECT COUNT(*) AS n FROM stock_basic WHERE symbol IN ({','.join('?' for _ in symbols)})",
-        tuple(symbols),
+    universe_pit_rejections: list[dict[str, Any]] = []
+    # Live path: empty universe_daily is fail-closed — auto-write observed day once.
+    if not universe_filter.gate_active and not historical_replay:
+        try:
+            update_universe_pit(context, trade_date=quote_date)
+        except Exception as exc:  # noqa: BLE001
+            raise DataQualityError(
+                "UNIVERSE_DAY_EMPTY:当日 universe_daily 缺失且自动写入失败；"
+                f"{type(exc).__name__}:{exc}"
+            ) from exc
+        universe_filter = filter_symbols_for_tail_limit(
+            context.database,
+            symbols,
+            trade_date=quote_date,
+            as_of=signal_time,
+        )
+    if universe_filter.gate_active or historical_replay:
+        if universe_filter.day_row_count <= 0:
+            raise DataQualityError(
+                "UNIVERSE_DAY_EMPTY:需要 universe_daily；"
+                "请先 update-universe-pit 或 backfill-universe-pit"
+            )
+        if universe_filter.gate_active:
+            universe_pit_rejections = [dict(item) for item in universe_filter.rejections]
+            symbols = list(universe_filter.allowed_symbols)
+            if not symbols:
+                # Still run regime path with empty candidates rather than invent pool.
+                symbols = []
+    completed_through = _completed_daily_cutoff(context, quote_date, signal_time)
+    latest = (
+        _latest_features(
+            context,
+            symbols,
+            completed_through=completed_through,
+            as_of_time=signal_time,
+            enforce_fetch_cutoff=not historical_replay,
+        )
+        if symbols
+        else pd.DataFrame(columns=["symbol"])
     )
-    sector_cutoff = (
-        signal_time
-        - timedelta(seconds=int(context.settings.data.get("sector_strength_max_age_seconds", 900)))
-    ).isoformat(timespec="seconds")
-    sector_quality = context.database.fetch_one(
-        "WITH latest_map AS ("
-        "SELECT symbol,MAX(effective_date) AS effective_date "
-        "FROM stock_sector_mapping WHERE effective_date<=? "
-        "AND julianday(fetched_at)<=julianday(?) GROUP BY symbol) "
-        "SELECT COUNT(DISTINCT m.symbol) AS mapped_n,"
-        "COUNT(DISTINCT CASE WHEN s.change_pct IS NOT NULL AND s.fetched_at>=? "
-        "AND julianday(s.fetched_at)<=julianday(?) "
-        "THEN m.symbol END) AS strength_n "
-        "FROM stock_sector_mapping m JOIN latest_map l ON l.symbol=m.symbol "
-        "AND l.effective_date=m.effective_date "
-        "LEFT JOIN sectors s ON s.sector_code=m.sector_code "
-        f"WHERE m.symbol IN ({','.join('?' for _ in symbols)})",
-        (
-            completed_through.isoformat(),
-            signal_time.isoformat(),
-            sector_cutoff,
-            signal_time.isoformat(),
-            *symbols,
-        ),
+    selected_snapshots = (
+        snapshots[snapshots["symbol"].isin(symbols)].copy() if symbols else snapshots.iloc[0:0].copy()
     )
+    if symbols:
+        basic_count = context.database.fetch_one(
+            f"SELECT COUNT(*) AS n FROM stock_basic WHERE symbol IN ({','.join('?' for _ in symbols)})",
+            tuple(symbols),
+        )
+        sector_cutoff = (
+            signal_time
+            - timedelta(
+                seconds=int(context.settings.data.get("sector_strength_max_age_seconds", 900))
+            )
+        ).isoformat(timespec="seconds")
+        sector_quality = context.database.fetch_one(
+            "WITH latest_map AS ("
+            "SELECT symbol,MAX(effective_date) AS effective_date "
+            "FROM stock_sector_mapping WHERE effective_date<=? "
+            "AND julianday(fetched_at)<=julianday(?) GROUP BY symbol) "
+            "SELECT COUNT(DISTINCT m.symbol) AS mapped_n,"
+            "COUNT(DISTINCT CASE WHEN s.change_pct IS NOT NULL AND s.fetched_at>=? "
+            "AND julianday(s.fetched_at)<=julianday(?) "
+            "THEN m.symbol END) AS strength_n "
+            "FROM stock_sector_mapping m JOIN latest_map l ON l.symbol=m.symbol "
+            "AND l.effective_date=m.effective_date "
+            "LEFT JOIN sectors s ON s.sector_code=m.sector_code "
+            f"WHERE m.symbol IN ({','.join('?' for _ in symbols)})",
+            (
+                completed_through.isoformat(),
+                signal_time.isoformat(),
+                sector_cutoff,
+                signal_time.isoformat(),
+                *symbols,
+            ),
+        )
+    else:
+        basic_count = {"n": 0}
+        sector_quality = {"mapped_n": 0, "strength_n": 0}
     index_ratio = _index_trend_ratio(context, completed_through, signal_time)
     reference_issues: list[str] = []
-    if not basic_count or int(basic_count["n"]) < len(symbols):
+    if symbols and (not basic_count or int(basic_count["n"]) < len(symbols)):
         reference_issues.append("股票基础信息不完整")
     mapped_count = int(sector_quality["mapped_n"]) if sector_quality else 0
     strength_count = int(sector_quality["strength_n"]) if sector_quality else 0
-    if mapped_count < len(symbols):
+    if symbols and mapped_count < len(symbols):
         reference_issues.append(f"候选股票板块映射不完整({mapped_count}/{len(symbols)})")
-    if strength_count < len(symbols):
+    if symbols and strength_count < len(symbols):
         reference_issues.append(f"候选股票行业强度缺失或过期({strength_count}/{len(symbols)})")
     if index_ratio is None:
         reference_issues.append("主要指数 MA20 数据不完整")
@@ -1121,16 +1465,30 @@ def generate_signals(
         max_drawdown_halt=max_drawdown_halt,
         consecutive_loss_limit=consecutive_loss_limit,
     )
-    if force_neutral and regime_result.regime == MarketRegime.RISK_OFF:
+    if force_neutral and regime_result.regime in {MarketRegime.RISK_OFF, MarketRegime.HALT}:
+        # Smoke/historical path only: keep selection path testable without claiming live regime.
         regime_result = classify_regime(
-            {**metrics, "market_up_ratio": 0.5, "limit_down_count": 0, "market_volatility": 0.01},
+            {
+                **metrics,
+                "market_up_ratio": 0.5,
+                "limit_down_count": 0,
+                "market_volatility": 0.01,
+                "all_data_sources_down": False,
+                "kill_switch": False,
+                "loss_pause_active": False,
+                "system_drawdown": 0.0,
+            },
             max_drawdown_halt=max_drawdown_halt,
             consecutive_loss_limit=consecutive_loss_limit,
         )
+    record_date = quote_date if historical_replay else today()
+    effective_max_holdings, win_rate, win_rate_sample = _effective_max_holdings(
+        context, as_of_date=quote_date
+    )
     context.database.execute(
         "INSERT INTO market_regimes(trade_date,as_of_time,regime,score,reasons_json,created_at) VALUES(?,?,?,?,?,?)",
         (
-            today().isoformat(),
+            record_date.isoformat(),
             signal_time.isoformat(),
             regime_result.regime.value,
             regime_result.score,
@@ -1138,7 +1496,6 @@ def generate_signals(
             iso_now(),
         ),
     )
-    effective_max_holdings, win_rate, win_rate_sample = _effective_max_holdings(context)
     position_count = len(context.broker.get_positions())
     available_slots = max(0, effective_max_holdings - position_count)
     strategy_config = {
@@ -1156,7 +1513,7 @@ def generate_signals(
     daily_buys = context.database.fetch_one(
         "SELECT COALESCE(SUM(quantity*price),0) AS value FROM trades "
         "WHERE trade_date=? AND side='BUY' AND julianday(event_time)<=julianday(?)",
-        (today().isoformat(), signal_time.isoformat()),
+        (record_date.isoformat(), signal_time.isoformat()),
     )
     position_settings = context.settings.strategy["position"]
     allocation_results = PositionAllocator.allocate(
@@ -1201,7 +1558,7 @@ def generate_signals(
         context.database.execute(
             "INSERT INTO candidates(trade_date,as_of_time,symbol,name,total_score,score_json,reasons_json,warnings_json,theoretical_limit,current_price,recommended_position,auto_order_allowed,data_source,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(trade_date,symbol,as_of_time) DO UPDATE SET name=excluded.name,total_score=excluded.total_score,score_json=excluded.score_json,reasons_json=excluded.reasons_json,warnings_json=excluded.warnings_json,theoretical_limit=excluded.theoretical_limit,current_price=excluded.current_price,recommended_position=excluded.recommended_position,auto_order_allowed=excluded.auto_order_allowed,data_source=excluded.data_source,created_at=excluded.created_at",
             (
-                today().isoformat(),
+                record_date.isoformat(),
                 candidate.data_time,
                 candidate.symbol,
                 candidate.name,
@@ -1226,15 +1583,15 @@ def generate_signals(
         version = "v1"
         signal_id = uuid.uuid5(
             uuid.NAMESPACE_URL,
-            f"{today()}:{context.settings.app.strategy_id}:{candidate.symbol}:BUY:{version}",
+            f"{record_date}:{context.settings.app.strategy_id}:{candidate.symbol}:BUY:{version}",
         ).hex
-        expires = now().replace(hour=14, minute=45, second=0, microsecond=0).isoformat()
+        expires = signal_time.replace(hour=14, minute=45, second=0, microsecond=0).isoformat()
         limit_price = min(candidate.current_price * 1.001, candidate.theoretical_limit - 0.01)
         inserted = context.database.execute(
             "INSERT OR IGNORE INTO signals(signal_id,trade_date,strategy_id,symbol,side,score,quantity,limit_price,status,signal_version,expires_at,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 signal_id,
-                today().isoformat(),
+                record_date.isoformat(),
                 context.settings.app.strategy_id,
                 candidate.symbol,
                 Side.BUY.value,
@@ -1274,6 +1631,10 @@ def generate_signals(
         "effective_max_holdings": effective_max_holdings,
         "recent_win_rate": win_rate,
         "win_rate_sample_days": win_rate_sample,
+        "universe_pit_gate_active": bool(universe_filter.gate_active),
+        "universe_pit_day_rows": int(universe_filter.day_row_count),
+        "universe_pit_rejections": universe_pit_rejections[:50],
+        "universe_pit_rejection_count": len(universe_pit_rejections),
     }
 
 
@@ -1287,6 +1648,8 @@ def execute_buy(
     context.broker.connect()
     account = context.broker.sync_account()
     evaluation_time = now()
+    # Historical/smoke path: align ledger day with snapshot/signal day (not wall-clock today).
+    trade_day = snapshot_trade_date or today()
     stale_positions: list[dict[str, str]] = []
     maximum_age = int(context.settings.risk["data_max_age_seconds"])
     for position in context.broker.get_positions():
@@ -1300,7 +1663,7 @@ def execute_buy(
             "ORDER BY event_time DESC,id DESC LIMIT 1",
             (
                 symbol,
-                today().isoformat(),
+                trade_day.isoformat(),
                 evaluation_time.isoformat(),
                 evaluation_time.isoformat(),
             ),
@@ -1314,7 +1677,10 @@ def execute_buy(
         fetch_age = (
             evaluation_time - parse_datetime(str(held_quote["fetched_at"]))
         ).total_seconds()
-        if min(event_age, fetch_age) < 0 or max(event_age, fetch_age) > maximum_age:
+        # simulation_as_of relaxes freshness window but still requires a quote row.
+        if not simulation_as_of and (
+            min(event_age, fetch_age) < 0 or max(event_age, fetch_age) > maximum_age
+        ):
             stale_positions.append(
                 {
                     "symbol": symbol,
@@ -1327,7 +1693,7 @@ def execute_buy(
             "order_id,allowed,details_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
             (
                 iso_now(),
-                today().isoformat(),
+                trade_day.isoformat(),
                 "ERROR",
                 "stale_position_quotes",
                 None,
@@ -1347,14 +1713,14 @@ def execute_buy(
         "SELECT regime FROM market_regimes WHERE trade_date=? "
         "AND julianday(as_of_time)<=julianday(?) "
         "ORDER BY as_of_time DESC,id DESC LIMIT 1",
-        (today().isoformat(), evaluation_time.isoformat()),
+        (trade_day.isoformat(), evaluation_time.isoformat()),
     )
     regime = MarketRegime(regime_row["regime"]) if regime_row else MarketRegime.HALT
     signal_sql = (
         "SELECT * FROM signals WHERE trade_date=? AND side='BUY' AND status='CREATED' "
         "AND julianday(created_at)<=julianday(?)"
     )
-    signal_parameters: list[Any] = [today().isoformat(), evaluation_time.isoformat()]
+    signal_parameters: list[Any] = [trade_day.isoformat(), evaluation_time.isoformat()]
     if signal_ids is not None:
         if not signal_ids:
             context.broker.sync_account()
@@ -1369,7 +1735,7 @@ def execute_buy(
             **context.settings.risk,
             "position": {
                 **context.settings.strategy["position"],
-                "max_holdings": _effective_max_holdings(context)[0],
+                "max_holdings": _effective_max_holdings(context, as_of_date=trade_day)[0],
             },
         },
         context.settings.resolve(context.settings.app.paths.runtime),
@@ -1383,7 +1749,7 @@ def execute_buy(
             )
             continue
         client_id = f"{signal['trade_date']}:{signal['strategy_id']}:{signal['symbol']}:BUY:{signal['signal_version']}"
-        quote_date = snapshot_trade_date or today()
+        quote_date = snapshot_trade_date or trade_day
         snapshot = context.database.fetch_one(
             "SELECT * FROM intraday_snapshots WHERE symbol=? AND trade_date=? "
             "AND julianday(event_time)<=julianday(?) "
@@ -1406,7 +1772,7 @@ def execute_buy(
                 "order_id,allowed,details_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     iso_now(),
-                    today().isoformat(),
+                    trade_day.isoformat(),
                     "ERROR",
                     "missing_buy_snapshot",
                     signal["symbol"],
@@ -1438,7 +1804,7 @@ def execute_buy(
                 "order_id,allowed,details_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     iso_now(),
-                    today().isoformat(),
+                    trade_day.isoformat(),
                     "ERROR",
                     "buy_execution_gate",
                     signal["symbol"],
@@ -1459,6 +1825,9 @@ def execute_buy(
             regime,
             quote_time,
             client_id,
+            trade_date=trade_day,
+            evaluation_time=evaluation_time,
+            quote_price=float(snapshot["price"]) if snapshot.get("price") else None,
         )
         if not decision.allowed:
             context.database.execute(
@@ -1745,18 +2114,149 @@ def backtest(
 ) -> dict[str, Any]:
     effective_mode = mode or BacktestMode(context.settings.backtest.mode)
     if effective_mode == BacktestMode.INTRADAY_REALISTIC:
+        from quant_system.backtest.replay_manifest import FrozenProviderGuard, build_replay_manifest
+
+        if start is None or end is None:
+            raise BacktestCapabilityError(
+                "INTRADAY_REALISTIC 必须显式提供 --start 与 --end 以冻结 ReplayManifest"
+            )
         canonical = context.database.fetch_one(
-            "SELECT COUNT(*) AS n FROM minute_bars WHERE validation_status='VALID'"
+            "SELECT COUNT(*) AS n FROM minute_bars WHERE validation_status='VALID' "
+            "AND trade_date>=? AND trade_date<=?",
+            (start.isoformat(), end.isoformat()),
         )
         staging = context.database.fetch_one("SELECT COUNT(*) AS n FROM minute_bar_staging")
+        schema = context.database.fetch_one("SELECT MAX(version) AS v FROM schema_migrations")
+        universe_count = context.database.fetch_one(
+            "SELECT COUNT(DISTINCT trade_date) AS n FROM universe_daily"
+        )
+        action_count = context.database.fetch_one(
+            "SELECT COUNT(*) AS n FROM corporate_action_bases"
+        )
         canonical_rows = int(canonical["n"] if canonical else 0)
         staging_rows = int(staging["n"] if staging else 0)
-        raise BacktestCapabilityError(
-            "INTRADAY_CANONICAL_DATA_UNAVAILABLE:"
-            f"validated_rows={canonical_rows};staging_rows={staging_rows};"
-            "暂存分钟栏缺少可审计的源端 receive_time、公司行动基准和集合竞价事件；"
-            "未执行 DAILY_PROXY 降级。"
+        schema_version = int(schema["v"] if schema and schema["v"] is not None else 0)
+        universe_version = f"universe_days={int(universe_count['n'] if universe_count else 0)}"
+        corporate_action_version = f"actions={int(action_count['n'] if action_count else 0)}"
+        if canonical_rows <= 0:
+            manifest = build_replay_manifest(
+                mode=BacktestMode.INTRADAY_REALISTIC.value,
+                start=start,
+                end=end,
+                universe_version=universe_version,
+                minute_data_hashes=[],
+                corporate_action_version=corporate_action_version,
+                config_hash=context.settings.config_hash,
+                schema_version=schema_version,
+                allow_network_providers=False,
+                extra={
+                    "validated_minute_rows": canonical_rows,
+                    "staging_rows": staging_rows,
+                },
+            )
+            FrozenProviderGuard(manifest).close_network()
+            raise BacktestCapabilityError(
+                "INTRADAY_CANONICAL_DATA_UNAVAILABLE:"
+                f"replay_manifest_hash={manifest.replay_manifest_hash};"
+                f"validated_rows={canonical_rows};staging_rows={staging_rows};"
+                f"universe_version={universe_version};"
+                f"corporate_action_version={corporate_action_version};"
+                "网络 Provider 已禁用；暂存分钟栏不可晋级；未执行 DAILY_PROXY 降级。"
+            )
+        from quant_system.backtest.intraday_replay import run_frozen_intraday_replay
+
+        backtest_id = uuid.uuid4().hex
+        started_at = iso_now()
+        output = (
+            context.settings.resolve(context.settings.app.paths.reports)
+            / "backtest"
+            / "INTRADAY_REALISTIC"
+            / f"{start.isoformat()}_{end.isoformat()}_{now():%Y%m%d_%H%M%S}"
         )
+        context.database.execute(
+            "INSERT INTO backtest_runs(backtest_id,requested_start,requested_end,status,initial_cash,"
+            "output_dir,started_at,timezone) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                backtest_id,
+                start.isoformat(),
+                end.isoformat(),
+                "RUNNING",
+                context.settings.app.initial_cash,
+                str(output),
+                started_at,
+                "Asia/Shanghai",
+            ),
+        )
+        # Align allocator floors with live risk.yaml (not weaker entry_decision defaults).
+        strategy_position = {
+            **dict(context.settings.strategy.get("position") or {}),
+            "max_new_exposure_ratio": float(context.settings.risk["max_new_exposure_ratio"]),
+            "minimum_order_value": float(context.settings.risk["minimum_order_value"]),
+        }
+        strategy_config = {
+            **context.settings.strategy,
+            "position": strategy_position,
+            "trading_rules": context.settings.trading_rules,
+        }
+        try:
+            result = run_frozen_intraday_replay(
+                context.database,
+                start=start,
+                end=end,
+                initial_cash=float(context.settings.app.initial_cash),
+                paper_config=dict(context.settings.broker["paper"]),
+                config_hash=context.settings.config_hash,
+                schema_version=schema_version,
+                output_dir=output,
+                universe_version=universe_version,
+                corporate_action_version=corporate_action_version,
+                participation_rate=float(context.settings.backtest.participation_rate),
+                entry_strategy="tail_limit",
+                strategy_config=strategy_config,
+                strategy_id=str(context.settings.app.strategy_id),
+            )
+            metrics = {
+                key: result.get(key)
+                for key in (
+                    "total_return",
+                    "trade_count",
+                    "fills",
+                    "bars_processed",
+                    "daily_proxy",
+                    "intraday_realistic",
+                    "capital_consistent_multi_day",
+                    "replay_manifest_hash",
+                    "event_stream_hash",
+                    "entry_strategy",
+                    "status",
+                )
+                if key in result
+            }
+            unique_symbols = context.database.fetch_one(
+                "SELECT COUNT(DISTINCT symbol) AS n FROM minute_bars "
+                "WHERE validation_status='VALID' AND trade_date>=? AND trade_date<=?",
+                (start.isoformat(), end.isoformat()),
+            )
+            context.database.execute(
+                "UPDATE backtest_runs SET status='SUCCESS',metrics_json=?,input_start=?,input_end=?,"
+                "input_rows=?,input_symbols=?,ended_at=? WHERE backtest_id=?",
+                (
+                    json.dumps(metrics, ensure_ascii=False),
+                    start.isoformat(),
+                    end.isoformat(),
+                    int(result.get("bars_processed") or 0),
+                    int(unique_symbols["n"] if unique_symbols else 0),
+                    iso_now(),
+                    backtest_id,
+                ),
+            )
+            return {**result, "backtest_id": backtest_id, "output_dir": str(output)}
+        except Exception as exc:
+            context.database.execute(
+                "UPDATE backtest_runs SET status='FAILED',error=?,ended_at=? WHERE backtest_id=?",
+                (str(exc), iso_now(), backtest_id),
+            )
+            raise
     if start and end and start > end:
         raise ValueError("回测起始日期不得晚于结束日期")
     warmup_start = start
@@ -1915,6 +2415,18 @@ def smoke_test(context: AppContext, requested_date: str = "latest") -> dict[str,
         symbols = list(context.settings.data["smoke_symbols"])
     update_history(context, symbols, days=120)
     update_snapshot(context, symbols, limit_pool_date=market_date)
+    # Historical smoke needs PIT rows for market_date; write observed snapshot when missing.
+    if market_date != today():
+        try:
+            update_universe_pit(context, trade_date=market_date)
+        except Exception as exc:  # noqa: BLE001 — smoke continues with explicit note
+            _record_data_quality(
+                context,
+                provider="smoke_test",
+                severity="WARNING",
+                check_name="smoke_universe_pit",
+                details={"trade_date": market_date.isoformat(), "error": str(exc)},
+            )
     generated = generate_signals(
         context,
         force_neutral=True,
@@ -1962,6 +2474,8 @@ def run_named_job(
     backtest_mode: str | None = None,
     minute_symbols: list[str] | None = None,
     minute_days: int | None = None,
+    promote_dry_run: bool = False,
+    allow_untrusted_receive: bool = False,
 ) -> Any:
     canonical_name = canonical_job_name(name)
     mapping = {
@@ -1972,9 +2486,30 @@ def run_named_job(
             lambda: update_minute_data(context, minute_symbols, minute_days),
             False,
         ),
+        "promote_minute_data": (
+            lambda: promote_minute_data(
+                context,
+                symbols=minute_symbols,
+                trade_date=report_date,
+                dry_run=promote_dry_run,
+                allow_untrusted_receive=allow_untrusted_receive,
+            ),
+            False,
+        ),
         "update_snapshot": (lambda: update_snapshot(context), True),
         "close_update": (lambda: update_snapshot(context), True),
         "update_reference_data": (lambda: update_reference_data(context), True),
+        "update_universe_pit": (lambda: update_universe_pit(context, report_date), False),
+        "backfill_universe_pit": (
+            lambda: backfill_universe_pit(
+                context,
+                backtest_start or (report_date or today()),
+                backtest_end or (report_date or today()),
+                symbols=minute_symbols,
+                dry_run=promote_dry_run,
+            ),
+            False,
+        ),
         "market_realtime": (lambda: run_market_realtime(context), True),
         "market_eod": (lambda: run_market_eod(context, report_date), False),
         "copilot": (

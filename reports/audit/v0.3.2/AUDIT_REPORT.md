@@ -1,5 +1,7 @@
 # 0.3.2 未来函数与潜在漏洞专项审计
 
+> 归档；现行说明见 [`docs/`](../../../docs/README.md)。原始 `coverage.xml` / `pytest.xml` / `bandit.json` / `pip_audit.json` 已从磁盘删除，数字留在下文。
+
 审计时间：2026-07-29（Asia/Shanghai）  
 审计对象：A 股尾盘选股系统 0.3.2  
 审计范围：公开数据落库、特征、市场状态、候选评分、信号、风控、PaperBroker、日线代理回测、本地只读看板；QMT 仅审查安全门，不做券商环境验收。

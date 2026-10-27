@@ -65,8 +65,9 @@ def test_probe_writes_current_and_hashed_archive(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(api_probe, "BaoStockProvider", _BaoStock)
     monkeypatch.setattr(api_probe, "TencentProvider", _Tencent)
     output = tmp_path / "api_probe.json"
+    reports_root = tmp_path / "link_speed"
 
-    result = api_probe.run_probe(output)
+    result = api_probe.run_probe(output, reports_root=reports_root)
 
     archive = Path(result["evidence_archive"])
     assert output.exists()
@@ -74,6 +75,10 @@ def test_probe_writes_current_and_hashed_archive(tmp_path: Path, monkeypatch) ->
     assert archive.parent.name == "api_probes"
     assert len(result["probe_payload_sha256"]) == 64
     assert result["environment"]["python"]
+    assert "elapsed_ms" in result["akshare"][1]
+    assert result["speed_report"]["html_path"]
+    assert Path(result["speed_report"]["html_path"]).exists()
+    assert (reports_root / "latest" / "speed_report.html").exists()
 
 
 def test_probe_uses_previous_trade_day_before_open(tmp_path: Path, monkeypatch) -> None:
@@ -84,7 +89,10 @@ def test_probe_uses_previous_trade_day_before_open(tmp_path: Path, monkeypatch) 
     monkeypatch.setattr(api_probe, "today", lambda: current.date())
     monkeypatch.setattr(api_probe, "now", lambda: current)
 
-    result = api_probe.run_probe(tmp_path / "api_probe.json")
+    result = api_probe.run_probe(
+        tmp_path / "api_probe.json",
+        reports_root=tmp_path / "link_speed",
+    )
 
     assert result["market_data_date"] == "2026-07-27"
 
@@ -101,6 +109,41 @@ def test_probe_uses_previous_trade_day_on_weekend(tmp_path: Path, monkeypatch) -
     monkeypatch.setattr(api_probe, "today", lambda: current.date())
     monkeypatch.setattr(api_probe, "now", lambda: current)
 
-    result = api_probe.run_probe(tmp_path / "api_probe.json")
+    result = api_probe.run_probe(
+        tmp_path / "api_probe.json",
+        reports_root=tmp_path / "link_speed",
+    )
 
     assert result["market_data_date"] == "2026-07-24"
+
+
+def test_probe_continues_when_akshare_import_fails(tmp_path: Path, monkeypatch) -> None:
+    class _BrokenAkShare(_AkShare):
+        def health_check(self):
+            raise RuntimeError("akshare broken")
+
+        def get_trade_calendar(self, *_):
+            raise RuntimeError("akshare broken")
+
+        def get_daily_bars(self, *_):
+            raise RuntimeError("akshare broken")
+
+        def get_limit_up_pool(self, *_):
+            raise RuntimeError("akshare broken")
+
+        def get_sector_strength(self):
+            raise RuntimeError("akshare broken")
+
+    monkeypatch.setattr(api_probe, "AkShareProvider", _BrokenAkShare)
+    monkeypatch.setattr(api_probe, "BaoStockProvider", _BaoStock)
+    monkeypatch.setattr(api_probe, "TencentProvider", _Tencent)
+
+    result = api_probe.run_probe(
+        tmp_path / "api_probe.json",
+        reports_root=tmp_path / "link_speed",
+    )
+
+    assert result["akshare"][0]["ok"] is False
+    assert result["baostock"][1]["ok"] is True
+    assert result["tencent"][1]["ok"] is True
+    assert Path(result["speed_report"]["html_path"]).exists()

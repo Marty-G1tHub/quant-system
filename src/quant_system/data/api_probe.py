@@ -4,8 +4,9 @@ import hashlib
 import json
 import platform
 import sys
+import time
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,32 +15,49 @@ import pandas as pd
 from quant_system.clock import iso_now, now, today
 from quant_system.data.providers import AkShareProvider, BaoStockProvider, TencentProvider
 from quant_system.data.providers.akshare_provider import intraday_snapshot_window_open
+from quant_system.reporting.link_speed import write_link_speed_report
 
 
 def _call(name: str, function: Callable[[], pd.DataFrame]) -> dict[str, Any]:
+    started = time.perf_counter()
     try:
         frame = function()
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         return {
             "name": name,
             "ok": not frame.empty,
             "rows": len(frame),
+            "elapsed_ms": elapsed_ms,
             "columns": list(frame.columns),
             "sample": frame.head(2).to_dict(orient="records"),
         }
     except Exception as exc:
-        return {"name": name, "ok": False, "error_type": type(exc).__name__, "error": str(exc)}
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        return {
+            "name": name,
+            "ok": False,
+            "elapsed_ms": elapsed_ms,
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+        }
 
 
 def _health(provider: Any) -> dict[str, Any]:
+    started = time.perf_counter()
     try:
         value = provider.health_check()
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         if not isinstance(value, dict):
             raise TypeError("health_check 返回类型不是 dict")
-        return dict(value)
+        payload = dict(value)
+        payload["elapsed_ms"] = elapsed_ms
+        return payload
     except Exception as exc:
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         return {
-            "provider": provider.name,
+            "provider": getattr(provider, "name", "unknown"),
             "ok": False,
+            "elapsed_ms": elapsed_ms,
             "error_type": type(exc).__name__,
             "error": str(exc),
         }
@@ -51,6 +69,7 @@ def _akshare_snapshot_probe(provider: AkShareProvider) -> dict[str, Any]:
             "name": "get_intraday_snapshot",
             "ok": None,
             "skipped": True,
+            "elapsed_ms": 0.0,
             "reason": "AKShare 快照无源端时间戳，非交易窗口不冒充实时数据",
         }
     return _call(
@@ -59,19 +78,41 @@ def _akshare_snapshot_probe(provider: AkShareProvider) -> dict[str, Any]:
     )
 
 
-def run_probe(output: Path) -> dict[str, Any]:
+def _resolve_pool_date(ak: AkShareProvider, bao: BaoStockProvider, end: date, start: date) -> date:
+    current_time = now()
+    for provider_name, getter in (
+        ("akshare", lambda: ak.get_trade_calendar(start, end)),
+        ("baostock", lambda: bao.get_trade_calendar(start, end)),
+    ):
+        try:
+            calendar = getter()
+        except Exception:
+            continue
+        if calendar is None or getattr(calendar, "empty", True):
+            continue
+        calendar_dates = pd.to_datetime(calendar["trade_date"], errors="coerce").dt.date.dropna()
+        eligible = calendar_dates[
+            (calendar_dates < end)
+            | ((calendar_dates == end) & ((current_time.hour, current_time.minute) >= (9, 25)))
+        ]
+        if not eligible.empty:
+            return max(eligible)
+        _ = provider_name
+    # Last-resort local fallback keeps probe reportable when calendars are down.
+    candidate = end
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    if (current_time.hour, current_time.minute) < (9, 25) and candidate == end:
+        candidate -= timedelta(days=1)
+        while candidate.weekday() >= 5:
+            candidate -= timedelta(days=1)
+    return candidate
+
+
+def run_probe(output: Path, reports_root: Path | None = None) -> dict[str, Any]:
     end, start = today(), today() - timedelta(days=20)
     ak, bao, tencent = AkShareProvider(), BaoStockProvider(), TencentProvider()
-    calendar = ak.get_trade_calendar(start, end)
-    calendar_dates = pd.to_datetime(calendar["trade_date"], errors="coerce").dt.date.dropna()
-    current_time = now()
-    eligible = calendar_dates[
-        (calendar_dates < end)
-        | ((calendar_dates == end) & ((current_time.hour, current_time.minute) >= (9, 25)))
-    ]
-    if eligible.empty:
-        raise RuntimeError("接口探测找不到可用交易日")
-    pool_date = max(eligible)
+    pool_date = _resolve_pool_date(ak, bao, end, start)
     result: dict[str, Any] = {
         "verified_at": iso_now(),
         "market_data_date": pool_date.isoformat(),
@@ -127,6 +168,12 @@ def run_probe(output: Path) -> dict[str, Any]:
     stamp = str(result["verified_at"]).replace(":", "").replace("+", "_")
     archive = archive_dir / f"{stamp}_{result['probe_payload_sha256'][:12]}.json"
     result["evidence_archive"] = str(archive.resolve())
+
+    if reports_root is None:
+        reports_root = output.resolve().parent.parent / "reports" / "link_speed"
+    speed_report = write_link_speed_report(result, Path(reports_root))
+    result["speed_report"] = speed_report
+
     serialized = json.dumps(result, ensure_ascii=False, indent=2, default=str)
     output.write_text(serialized, encoding="utf-8")
     archive.write_text(serialized, encoding="utf-8")

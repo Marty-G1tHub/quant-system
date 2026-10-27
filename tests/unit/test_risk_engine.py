@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from quant_system.constants import MarketRegime, Side
+from quant_system.database import Database
 from quant_system.risk import RiskEngine
+from quant_system.settings import load_settings
 
 CONFIG = {
     "minimum_order_value": 2_000.0,
@@ -90,3 +93,35 @@ def test_sell_quantity_must_not_exceed_sellable() -> None:
 
     assert decision.allowed is False
     assert "委托数量超过 T+1 可卖数量" in decision.reasons
+
+
+def test_evaluate_order_uses_trade_date_and_quote_price(tmp_path: Path) -> None:
+    settings = load_settings()
+    database = Database(tmp_path / "risk-order.db")
+    database.initialize(settings.root / "migrations")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    engine = RiskEngine(database, CONFIG, runtime)
+    trade_day = date(2026, 5, 8)
+    # Over-chase vs quote on historical day should fail (not skip chase when quote day ≠ today).
+    decision = engine.evaluate_order(
+        "600000",
+        Side.BUY,
+        1_000,
+        20.5,
+        {"cash": 500_000.0, "market_value": 0.0, "equity": 1_000_000.0},
+        MarketRegime.NEUTRAL,
+        NOW,
+        "hist:600000:BUY:1",
+        trade_date=trade_day,
+        evaluation_time=NOW,
+        quote_price=20.0,
+    )
+    assert decision.allowed is False
+    assert any("追价" in reason for reason in decision.reasons)
+    event = database.fetch_one(
+        "SELECT trade_date FROM risk_events WHERE order_id=?",
+        ("hist:600000:BUY:1",),
+    )
+    assert event is not None
+    assert event["trade_date"] == trade_day.isoformat()

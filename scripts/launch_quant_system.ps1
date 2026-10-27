@@ -1,5 +1,5 @@
-[CmdletBinding()]
-param([switch]$NoBrowser, [switch]$NoSchedule)
+﻿[CmdletBinding()]
+param([switch]$NoBrowser, [switch]$NoSchedule, [int]$Port = 0)
 
 $ErrorActionPreference = "Stop"
 $env:PYTHONUTF8 = "1"
@@ -11,6 +11,11 @@ $Logs = Join-Path $Root "logs"
 $LauncherLog = Join-Path $Logs ("launcher_{0}.log" -f (Get-Date -Format "yyyy-MM-dd"))
 New-Item -ItemType Directory -Force -Path $Runtime,$Logs | Out-Null
 if (-not (Test-Path -LiteralPath $Python)) { throw "Virtual environment missing; run scripts\install.ps1 first." }
+$Probe = & $Python -c "import sys; print(sys.executable)" 2>&1
+if ($LASTEXITCODE -ne 0) {
+    throw ("Virtual environment is broken (python exit $LASTEXITCODE). " +
+        "Re-run scripts\install.ps1 with a local Python 3.12. Detail: $Probe")
+}
 
 function Write-LauncherLog([string]$Message) {
     $Line = "{0} {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss zzz"),$Message
@@ -55,16 +60,18 @@ function Invoke-PythonCapture([string]$Code) {
 Push-Location $Root
 try {
     Write-LauncherLog "Starting local dashboard"
-    & $PSScriptRoot\start_dashboard.ps1 -NoBrowser 2>&1 |
+    & $PSScriptRoot\start_dashboard.ps1 -Port $Port -NoBrowser 2>&1 |
         Out-File -LiteralPath $LauncherLog -Append -Encoding UTF8
 
     # Open the page as soon as health checks pass. Scheduling and data refresh may
     # continue in the hidden launcher without making the shortcut appear unresponsive.
     if (-not $NoBrowser) {
-        $PortResult = Invoke-PythonCapture "from quant_system.settings import load_settings; print(load_settings().app.web.port)"
-        if ($PortResult.ExitCode -ne 0 -or -not $PortResult.Output) { throw "Unable to read dashboard port." }
-        $Port = [string]($PortResult.Output | Select-Object -Last 1)
-        Start-Process ("http://127.0.0.1:{0}" -f $Port.Trim())
+        if ($Port -le 0) {
+            $PortResult = Invoke-PythonCapture "from quant_system.settings import load_settings; print(load_settings().app.web.port)"
+            if ($PortResult.ExitCode -ne 0 -or -not $PortResult.Output) { throw "Unable to read dashboard port." }
+            $Port = [int]([string]($PortResult.Output | Select-Object -Last 1)).Trim()
+        }
+        Start-Process ("http://127.0.0.1:{0}" -f $Port)
     }
 
     # A failed calendar refresh never turns an unknown day into a trade day.

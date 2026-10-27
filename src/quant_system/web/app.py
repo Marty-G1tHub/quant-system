@@ -169,8 +169,18 @@ class DashboardActionRunner:
             raise HTTPException(status_code=422, detail="回测开始日期不得晚于结束日期")
         with self._lock:
             for record in self._records.values():
-                if record["name"] == name and record["status"] in {"QUEUED", "RUNNING"}:
+                if record["status"] not in {"QUEUED", "RUNNING"}:
+                    continue
+                # Same action: idempotent return; other actions share paper DB — reject.
+                if record["name"] == name:
                     return dict(record)
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"已有操作进行中: {record['label']}（{record['name']}），"
+                        "请等待完成后再启动其他任务"
+                    ),
+                )
             action_id = uuid4().hex
             record = {
                 "action_id": action_id,
@@ -253,6 +263,46 @@ def _decode_json_fields(rows: list[dict[str, Any]], fields: tuple[str, ...]) -> 
                 row[field.removesuffix("_json")] = json.loads(raw)
             except json.JSONDecodeError:
                 row[field.removesuffix("_json")] = raw
+
+
+def _attach_stock_names(
+    database: Database, rows: list[dict[str, Any]] | list[Any]
+) -> list[dict[str, Any]]:
+    """Enrich rows that have ``symbol`` with ``name`` from stock_basic (display only)."""
+
+    materialised: list[dict[str, Any]] = []
+    for row in rows:
+        if isinstance(row, dict):
+            materialised.append(dict(row))
+        else:
+            materialised.append(dict(row))
+    if not materialised:
+        return materialised
+    symbols = sorted(
+        {
+            str(row.get("symbol") or "").strip()
+            for row in materialised
+            if str(row.get("symbol") or "").strip()
+        }
+    )
+    name_map: dict[str, str] = {}
+    if symbols:
+        placeholders = ",".join("?" for _ in symbols)
+        for item in database.fetch_all(
+            f"SELECT symbol,name FROM stock_basic WHERE symbol IN ({placeholders})",
+            tuple(symbols),
+        ):
+            name_map[str(item["symbol"])] = str(item["name"] or "")
+    for row in materialised:
+        symbol = str(row.get("symbol") or "").strip()
+        if not symbol:
+            row.setdefault("name", "")
+            continue
+        existing = row.get("name")
+        if existing is not None and str(existing).strip():
+            continue
+        row["name"] = name_map.get(symbol, "")
+    return materialised
 
 
 def _activity_dates(database: Database) -> list[str]:
@@ -744,31 +794,51 @@ def dashboard_payload(
     if regime:
         _decode_json_fields([regime], ("reasons_json",))
 
-    positions = database.fetch_all("SELECT * FROM positions ORDER BY market_value DESC,symbol")
-    candidates = database.fetch_all(
-        "SELECT * FROM candidates WHERE trade_date=? ORDER BY total_score DESC,symbol LIMIT 50",
-        (trade_date,),
+    positions = _attach_stock_names(
+        database,
+        database.fetch_all("SELECT * FROM positions ORDER BY market_value DESC,symbol"),
+    )
+    candidates = _attach_stock_names(
+        database,
+        database.fetch_all(
+            "SELECT * FROM candidates WHERE trade_date=? ORDER BY total_score DESC,symbol LIMIT 50",
+            (trade_date,),
+        ),
     )
     _decode_json_fields(candidates, ("score_json", "reasons_json", "warnings_json"))
-    signals = database.fetch_all(
-        "SELECT signal_id,trade_date,strategy_id,symbol,side,score,quantity,limit_price,status,"
-        "signal_version,expires_at,created_at,updated_at FROM signals WHERE trade_date=? "
-        "ORDER BY score DESC,created_at DESC LIMIT 100",
-        (trade_date,),
+    signals = _attach_stock_names(
+        database,
+        database.fetch_all(
+            "SELECT signal_id,trade_date,strategy_id,symbol,side,score,quantity,limit_price,status,"
+            "signal_version,expires_at,created_at,updated_at FROM signals WHERE trade_date=? "
+            "ORDER BY score DESC,created_at DESC LIMIT 100",
+            (trade_date,),
+        ),
     )
-    orders = database.fetch_all(
-        "SELECT * FROM orders WHERE trade_date=? ORDER BY created_at DESC LIMIT 100", (trade_date,)
+    orders = _attach_stock_names(
+        database,
+        database.fetch_all(
+            "SELECT * FROM orders WHERE trade_date=? ORDER BY created_at DESC LIMIT 100",
+            (trade_date,),
+        ),
     )
-    trades = database.fetch_all(
-        "SELECT * FROM trades WHERE trade_date=? ORDER BY event_time DESC LIMIT 100", (trade_date,)
+    trades = _attach_stock_names(
+        database,
+        database.fetch_all(
+            "SELECT * FROM trades WHERE trade_date=? ORDER BY event_time DESC LIMIT 100",
+            (trade_date,),
+        ),
     )
     jobs = database.fetch_all(
         "SELECT run_id,job_name,trade_date,started_at,ended_at,duration_seconds,status,exit_code,error "
         "FROM job_runs ORDER BY started_at DESC LIMIT 40"
     )
-    risks = database.fetch_all(
-        "SELECT * FROM risk_events WHERE trade_date=? ORDER BY event_time DESC,id DESC LIMIT 50",
-        (trade_date,),
+    risks = _attach_stock_names(
+        database,
+        database.fetch_all(
+            "SELECT * FROM risk_events WHERE trade_date=? ORDER BY event_time DESC,id DESC LIMIT 50",
+            (trade_date,),
+        ),
     )
     _decode_json_fields(risks, ("details_json",))
     equity_curve = database.fetch_all(
@@ -833,7 +903,68 @@ def _csv_rows(path: Path, limit: int = 300) -> list[dict[str, str]]:
     if not path.is_file():
         return []
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
-        return list(csv.DictReader(handle))[:limit]
+        reader = csv.DictReader(handle)
+        rows: list[dict[str, str]] = []
+        for raw in reader:
+            # Normalize headers (BOM / spaces) so symbol/name attach reliably.
+            row = {
+                str(key).lstrip("\ufeff").strip(): ("" if value is None else str(value))
+                for key, value in raw.items()
+                if key is not None
+            }
+            rows.append(row)
+            if len(rows) >= limit:
+                break
+        return rows
+
+
+def delete_backtest_run(
+    database: Database, settings: Settings, backtest_id: str
+) -> dict[str, Any]:
+    """Delete one backtest_runs row and its report folder under reports/backtest."""
+
+    row = database.fetch_one(
+        "SELECT backtest_id,output_dir FROM backtest_runs WHERE backtest_id=?",
+        (backtest_id,),
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="回测记录不存在")
+    removed_dir: str | None = None
+    output = row.get("output_dir")
+    folder: Path | None = None
+    if output:
+        base = (settings.resolve(settings.app.paths.reports) / "backtest").resolve()
+        folder = Path(str(output)).resolve()
+        try:
+            folder.relative_to(base)
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail="回测输出目录越界，拒绝删除") from exc
+    # Delete DB row first so a failed rmtree does not leave a live record pointing at a gone path.
+    database.execute("DELETE FROM backtest_runs WHERE backtest_id=?", (backtest_id,))
+    if folder is not None and folder.is_dir():
+        import shutil
+
+        shutil.rmtree(folder, ignore_errors=False)
+        removed_dir = str(folder)
+    return {
+        "deleted": True,
+        "backtest_id": backtest_id,
+        "removed_output_dir": removed_dir,
+        "generated_at": iso_now(),
+    }
+
+
+def _parse_backtest_metrics(row: dict[str, Any]) -> dict[str, Any]:
+    raw = row.pop("metrics_json", None)
+    if not raw:
+        row["metrics"] = None
+        return row
+    try:
+        row["metrics"] = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        row["metrics"] = None
+        row["metrics_error"] = "metrics_json 无法解析"
+    return row
 
 
 def backtest_payload(
@@ -841,14 +972,20 @@ def backtest_payload(
 ) -> dict[str, Any]:
     rows = database.fetch_all("SELECT * FROM backtest_runs ORDER BY started_at DESC LIMIT 50")
     for row in rows:
-        raw = row.pop("metrics_json", None)
-        row["metrics"] = json.loads(raw) if raw else None
+        _parse_backtest_metrics(row)
         row["detail_url"] = f"/api/backtests/{row['backtest_id']}"
     selected = None
     if backtest_id:
         selected = next((row for row in rows if row["backtest_id"] == backtest_id), None)
         if selected is None:
-            raise HTTPException(status_code=404, detail="回测记录不存在")
+            # Detail may fall outside the latest-50 list; load by primary key.
+            found = database.fetch_one(
+                "SELECT * FROM backtest_runs WHERE backtest_id=?", (backtest_id,)
+            )
+            if found is None:
+                raise HTTPException(status_code=404, detail="回测记录不存在")
+            selected = _parse_backtest_metrics(dict(found))
+            selected["detail_url"] = f"/api/backtests/{selected['backtest_id']}"
     elif rows:
         selected = rows[0]
     detail: dict[str, Any] | None = None
@@ -861,9 +998,11 @@ def backtest_payload(
             raise HTTPException(status_code=500, detail="回测输出目录越界") from exc
         detail = {
             **selected,
-            "trades": _csv_rows(folder / "trades.csv"),
-            "unfilled": _csv_rows(folder / "unfilled.csv"),
-            "risk_rejections": _csv_rows(folder / "risk_rejections.csv"),
+            "trades": _attach_stock_names(database, _csv_rows(folder / "trades.csv")),
+            "unfilled": _attach_stock_names(database, _csv_rows(folder / "unfilled.csv")),
+            "risk_rejections": _attach_stock_names(
+                database, _csv_rows(folder / "risk_rejections.csv")
+            ),
             "monthly_returns": _csv_rows(folder / "monthly_returns.csv"),
             "equity": _csv_rows(folder / "equity.csv", 2000),
             "chart_url": (
@@ -974,6 +1113,21 @@ def create_app(settings: Settings) -> FastAPI:
         if len(backtest_id) != 32 or any(char not in "0123456789abcdef" for char in backtest_id):
             raise HTTPException(status_code=404, detail="回测 ID 无效")
         return backtest_payload(database, settings, backtest_id)
+
+    @app.delete("/api/backtests/{backtest_id}")
+    def backtest_delete(
+        request: Request,
+        backtest_id: str,
+        token: str | None = Header(default=None, alias="X-Quant-Action-Token"),
+    ) -> dict[str, Any]:
+        if len(backtest_id) != 32 or any(char not in "0123456789abcdef" for char in backtest_id):
+            raise HTTPException(status_code=404, detail="回测 ID 无效")
+        if not token or not secrets.compare_digest(token, action_token):
+            raise HTTPException(status_code=403, detail="页面操作令牌无效，请刷新页面后重试")
+        origin = request.headers.get("origin")
+        if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+            raise HTTPException(status_code=403, detail="拒绝跨站操作请求")
+        return delete_backtest_run(database, settings, backtest_id)
 
     @app.get("/api/market/realtime")
     def market_realtime(trade_date: str | None = Query(default=None)) -> dict[str, Any]:

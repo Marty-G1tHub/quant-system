@@ -21,8 +21,11 @@ PRIMARY_COMMANDS = (
     "update-calendar",
     "update-history",
     "update-minute-data",
+    "promote-minute-data",
     "update-snapshot",
     "update-reference-data",
+    "update-universe-pit",
+    "backfill-universe-pit",
     "market-realtime",
     "market-eod",
     "copilot",
@@ -55,11 +58,20 @@ def parser() -> argparse.ArgumentParser:
     for command in PRIMARY_COMMANDS:
         child = sub.add_parser(command)
         child.add_argument("--force-window", action="store_true", help="仅供人工 Paper 模拟验证")
-        if command in {"report", "market-eod", "copilot", "copilot-review"}:
+        if command in {
+            "report",
+            "market-eod",
+            "copilot",
+            "copilot-review",
+            "update-universe-pit",
+            "promote-minute-data",
+            "backfill-universe-pit",
+        }:
             child.add_argument("--date", help="指定交易日 YYYY-MM-DD；默认自动选择")
+        if command in {"backtest", "backfill-universe-pit"}:
+            child.add_argument("--start", help="起始交易日 YYYY-MM-DD")
+            child.add_argument("--end", help="结束交易日 YYYY-MM-DD")
         if command == "backtest":
-            child.add_argument("--start", help="回测起始交易日 YYYY-MM-DD")
-            child.add_argument("--end", help="回测结束交易日 YYYY-MM-DD")
             child.add_argument(
                 "--mode",
                 choices=("DAILY_PROXY", "INTRADAY_REALISTIC"),
@@ -67,13 +79,44 @@ def parser() -> argparse.ArgumentParser:
             )
         if command == "market-realtime":
             child.add_argument("--as-of", choices=("latest",), default="latest")
-        if command == "update-minute-data":
+        if command in {"update-minute-data", "promote-minute-data", "backfill-universe-pit"}:
             child.add_argument("--symbols", help="逗号分隔股票代码；默认持仓和最近候选")
+        if command == "update-minute-data":
             child.add_argument("--days", type=int, help="请求最近自然日，默认读取 data.yaml")
+        if command in {"promote-minute-data", "backfill-universe-pit"}:
+            child.add_argument(
+                "--dry-run",
+                action="store_true",
+                help="只评估/探测，不写入目标表",
+            )
+        if command == "promote-minute-data":
+            child.add_argument(
+                "--allow-untrusted-receive",
+                action="store_true",
+                help=(
+                    "允许 FETCH_TIME_NOT_ORIGINAL：用 bar 结束时刻重建 receive_time 后晋级；"
+                    "仅研究/骨架，默认关闭"
+                ),
+            )
     run_job = sub.add_parser("run-job")
     run_job.add_argument("--name", required=True, choices=COMMANDS)
     run_job.add_argument("--force-window", action="store_true")
-    run_job.add_argument("--date", help="report/market-eod/copilot/copilot-review 可指定日期")
+    run_job.add_argument("--date", help="指定交易日 YYYY-MM-DD；部分任务可用")
+    run_job.add_argument("--start", help="起始交易日 YYYY-MM-DD（backtest/backfill-universe-pit）")
+    run_job.add_argument("--end", help="结束交易日 YYYY-MM-DD（backtest/backfill-universe-pit）")
+    run_job.add_argument(
+        "--mode",
+        choices=("DAILY_PROXY", "INTRADAY_REALISTIC"),
+        help="回测模式（仅 backtest）",
+    )
+    run_job.add_argument("--symbols", help="逗号分隔股票代码")
+    run_job.add_argument("--days", type=int, help="update-minute-data 最近自然日")
+    run_job.add_argument("--dry-run", action="store_true", help="只评估不写入")
+    run_job.add_argument(
+        "--allow-untrusted-receive",
+        action="store_true",
+        help="promote-minute-data 允许不可信 receive 重建",
+    )
     smoke = sub.add_parser("smoke-test", help="真实公开数据 + PaperBroker 端到端验证")
     smoke.add_argument("--date", default="latest")
     api_probe = sub.add_parser("probe-apis", help="执行最小数据接口探测")
@@ -110,7 +153,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "probe-apis":
             from quant_system.data.api_probe import run_probe
 
-            _print(run_probe(settings.resolve(args.output)))
+            reports_root = settings.resolve(settings.app.paths.reports) / "link_speed"
+            _print(run_probe(settings.resolve(args.output), reports_root=reports_root))
             return 0
         if args.command == "web":
             import uvicorn
@@ -138,30 +182,52 @@ def main(argv: list[str] | None = None) -> int:
             report_date = None
         else:
             report_date = date.fromisoformat(raw_date) if raw_date else None
-        if report_date and name not in {"report", "market-eod", "copilot", "copilot-review"}:
-            raise ValueError("--date 仅适用于 report、market-eod、copilot 或 copilot-review 任务")
+        if report_date and name not in {
+            "report",
+            "market-eod",
+            "copilot",
+            "copilot-review",
+            "update-universe-pit",
+            "promote-minute-data",
+            "backfill-universe-pit",
+        }:
+            raise ValueError(
+                "--date 仅适用于 report、market-eod、copilot、copilot-review、"
+                "update-universe-pit、promote-minute-data 或 backfill-universe-pit"
+            )
+        start_raw = getattr(args, "start", None)
+        end_raw = getattr(args, "end", None)
         backtest_start = (
-            date.fromisoformat(args.start)
-            if name == "backtest" and getattr(args, "start", None)
+            date.fromisoformat(start_raw)
+            if name in {"backtest", "backfill-universe-pit"} and start_raw
             else None
         )
         backtest_end = (
-            date.fromisoformat(args.end)
-            if name == "backtest" and getattr(args, "end", None)
+            date.fromisoformat(end_raw)
+            if name in {"backtest", "backfill-universe-pit"} and end_raw
             else None
         )
-        backtest_mode = (
-            str(args.mode) if name == "backtest" and getattr(args, "mode", None) else None
-        )
+        mode_raw = getattr(args, "mode", None)
+        backtest_mode = str(mode_raw) if name == "backtest" and mode_raw else None
+        symbols_raw = getattr(args, "symbols", None)
         minute_symbols = (
-            [item.strip() for item in str(args.symbols).split(",") if item.strip()]
-            if name == "update-minute-data" and getattr(args, "symbols", None)
+            [item.strip() for item in str(symbols_raw).split(",") if item.strip()]
+            if name in {"update-minute-data", "promote-minute-data", "backfill-universe-pit"}
+            and symbols_raw
             else None
         )
+        days_raw = getattr(args, "days", None)
         minute_days = (
-            int(args.days)
-            if name == "update-minute-data" and getattr(args, "days", None) is not None
+            int(days_raw)
+            if name == "update-minute-data" and days_raw is not None
             else None
+        )
+        promote_dry_run = bool(
+            name in {"promote-minute-data", "backfill-universe-pit"}
+            and getattr(args, "dry_run", False)
+        )
+        allow_untrusted_receive = bool(
+            name == "promote-minute-data" and getattr(args, "allow_untrusted_receive", False)
         )
         _print(
             run_named_job(
@@ -174,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
                 backtest_mode,
                 minute_symbols,
                 minute_days,
+                promote_dry_run,
+                allow_untrusted_receive,
             )
         )
         return 0

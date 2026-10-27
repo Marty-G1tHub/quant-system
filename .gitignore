@@ -29,10 +29,13 @@ runtime/**
 # Large binary DB backups stay on disk, not in git
 backups/**
 
-# Generated daily/backtest reports; keep audit evidence tracked
+# Generated daily/backtest/speed reports; keep audit evidence + link_speed index tracked
 reports/**
 !reports/audit/
 !reports/audit/**
+!reports/link_speed/
+!reports/link_speed/INDEX.md
+!reports/link_speed/README.md
 
 # Editor/OS noise
 .DS_Store

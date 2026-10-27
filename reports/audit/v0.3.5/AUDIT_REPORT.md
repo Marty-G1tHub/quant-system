@@ -1,5 +1,7 @@
 # 0.3.5 实盘扩展框架纠正审计报告
 
+> 归档；现行说明见 [`docs/`](../../../docs/README.md)。
+
 审计日期：2026-07-29（Asia/Shanghai）  
 默认运行模式：PaperBroker  
 QMT 状态：专属适配器与 xtquant 依赖已移除  

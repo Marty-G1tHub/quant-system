@@ -68,8 +68,16 @@ class ConservativeFillModel:
             )
         if order.symbol != point.symbol:
             return FillResult(FillStatus.DATA_BLOCKED, 0, None, "SYMBOL_MISMATCH", 0.0, market_hash)
-        if order.submitted_at > point.event_time:
-            return FillResult(FillStatus.UNFILLED, 0, None, "ORDER_NOT_ACTIVE", 0.0, market_hash)
+        # event_time is bar end; bars ending at or before submit are not yet usable.
+        if point.event_time <= order.submitted_at:
+            return FillResult(
+                FillStatus.UNFILLED,
+                0,
+                None,
+                "BAR_NOT_AVAILABLE_AT_SUBMIT",
+                0.0,
+                market_hash,
+            )
         if order.quantity <= 0 or order.quantity % LOT_SIZE:
             return FillResult(
                 FillStatus.DATA_BLOCKED, 0, None, "INVALID_ORDER_LOT", 0.0, market_hash

@@ -93,11 +93,22 @@ def test_execute_sell_does_not_submit_retroactive_auction_order(
     tmp_path: Path, monkeypatch
 ) -> None:
     context = _context(tmp_path)
-    _insert_quote(context, price=9.5, limit_down=8.0)
+    # Pin after auction windows so dispatcher never retroactively submits 09:15 orders.
+    phase_time = _phase_time(11, 0, 0)
+    _insert_quote(
+        context,
+        price=9.5,
+        limit_down=8.0,
+        event_time=phase_time.isoformat(),
+        fetched_at=phase_time.isoformat(),
+    )
     monkeypatch.setattr(tasks, "update_snapshot", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(tasks, "now", lambda: phase_time)
+    monkeypatch.setattr(morning_exit, "now", lambda: phase_time)
 
     result = tasks.execute_sell(context)
 
+    assert result.get("status") != "SKIPPED"
     assert result["orders"] == 0
     assert context.database.fetch_one("SELECT COUNT(*) AS n FROM orders") == {"n": 0}
     assert context.database.fetch_one("SELECT quantity FROM positions") == {"quantity": 100}

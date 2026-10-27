@@ -2,18 +2,28 @@
 
 ## Unreleased - 0.4.0 development
 
-- 0.4 第三阶段新增规范分钟行情对象、结构化时点/价格/涨跌停校验、不可变分钟事件与校验审计表、保守成交模型、T+1 ReplayBroker 和分钟回测覆盖门。真实探测确认 AKShare 分钟源在本机被断开，mootdx 候选服务器无法完成协议调用，因此真实分钟模式保持 fail-closed，未引入未验收依赖。
-- 新增经真实字段验证的新浪 5 分钟受限适配器、`minute_bar_staging` 和幂等 `update-minute-data`；真实导入两只样本 3,938 行并在重复运行时全部去重。由于源端不提供历史 receive_time、09:25 竞价事件且深度仅约 42 个交易日，暂存数据明确禁止直接用于委托和 `INTRADAY_REALISTIC`。
-- Paper 与 Replay 的滑点成交价统一按 A 股价格档位向交易者不利方向取整；Paper 增加活动买单资金预占和活动卖单可卖数量预占。新增同事件流一致性测试，验证买卖成交价、费用、持仓成本和最终现金一致。
-- 完成 0.4 开发前审计和实施计划；确认现有 `DAILY_PROXY` 与 Paper 尾盘流程不可直接比较，并将真实盘中回放、竞价卖出状态机和共享执行核心列为发布门禁。
-- 新增显式 `DAILY_PROXY` / `INTRADAY_REALISTIC` 回测模式；当前分钟数据尚未通过时点完整性门禁时，真实模式明确失败且禁止隐式降级。
-- 新增共享 `PositionAllocator`，支持 `RANK_PRIORITY` 和 `EQUAL_SCALE`；默认空仓账户受 60% 单日新增仓位限制，不再产生三只各 30% 的可执行信号。
-- 新增 007 追加式迁移、订单事件流和状态转换守卫；迁移前数据库已备份，账户资金和交易流水未变化。
-- 新增纯决策 `ExitEngine` 及严格配置；默认仍为 `OPEN_AUCTION_BASELINE`，固定止损、固定止盈、分批退出和移动止损全部关闭，尚未接管旧早盘执行任务。
-- 当前开发批次通过 Ruff、MyPy 和全量 Pytest；包版本保持 0.3.10，完成完整早盘编排、分钟回放和 E0–E6 验收前不发布 0.4.0。
-- 新增 schema 8 的 `exit_plans`、`exit_decisions`、`exit_attempts`，以及 09:10 计划、09:15:30 提交、09:25:05 查询、09:30:05 有界兜底四个独立任务。
-- Paper 集合竞价订单改为延迟撮合：`SUBMITTED` 不再等同 `FILLED`；支持部分成交、仅处理剩余数量、跌停/停牌阻塞、取消事件和重启后从数据库恢复。
-- 人工控制拆分为 `KILL_NEW_ENTRIES`、`REDUCE_ONLY`、`KILL_ALL_ORDERS`；旧 `KILL_SWITCH` 保留为“禁止新增仓位”的兼容入口。
+### 文档与环境
+- docs 精简为 7 份必读 + 索引；历史全文在 reports/audit/；根 README 改为快速入口。
+- 2026-08-11：损坏 Codex 基座 .venv 用本机 Python 3.12 重建；启动脚本增加 venv 探活。
+- 第一性清理：删除旧库副本（约 10 份）、历史日报/回测产物、过期日志、provider 缓存、0.1 作废回测数据与旧扫描转储。工作库 `data/quant_system.db` 保留。磁盘只留 `backups/quant_system_2026-08-11_151503.db`。审计结论文档保留。
+
+### 审计与执行一致性
+- 第三轮：历史 generate_signals 不写 live loss_pause_until；连亏/胜率/max_holdings 按 as_of；evaluate_order 支持 trade_date/quote_price；INTRADAY 分配器对齐 risk 最低下单额；日线回测传入 market_value/持仓数；看板任意进行中任务 409 互斥。
+- 第二轮：Replay T+1 全持仓按日解锁；日终 cancel_all；execute_buy 对齐 snapshot_trade_date；fills 只计真实成交；INTRADAY input_symbols 用 VALID 分钟标的。
+- 全项：INTRADAY 跨日单账户；写 backtest_runs；历史信号 quote_date；当日无 PIT 自动写观察日（失败 fail-closed）；run-job 补齐 flag；删回测先库后目录。
+- Bug：空 IN ()、smoke PIT/force_neutral、回测详情超 50 条、坏 metrics_json、PIT 回填闭包。
+
+### 数据 / PIT / 分钟
+- 清理不可信分钟（staging 3938 等）；CLEANUP_UNTRUSTED_MINUTE.json。PIT/日线/Paper 未动。
+- promote-minute-data：默认拒 FETCH_TIME_NOT_ORIGINAL；--allow-untrusted-receive 仅研究。
+- 3 个月全市场 PIT：约 2026-05-05～08-05、65 开市日、约 5.2k 标的、约 33.8 万行 baostock_membership_status_v1；backfill_universe_3m.py。
+- universe_daily 门禁接入 TailLimit；backfill-universe-pit（BaoStock 成员+ST/停牌）；观察日 update-universe-pit。
+- 冻结 INTRADAY：intraday_replay + ReplayManifest + 关网；entry_decision TailLimit 14:25→14:30；无 VALID fail-closed 不降级 DAILY_PROXY。
+
+### 0.4 基建（仍不宣称正式解锁）
+- GPT 审计落地：011 PIT 表、ReplayManifest、可见性、EXTERNAL_BENCHMARK；entry_signal_hash 仅 fixture。
+- 黄金进场样本；probe-apis→reports/link_speed/；分钟对象/FillModel/ReplayBroker/覆盖门；新浪 5m→staging。
+- Paper/Replay 不利 tick 取整与预占；DAILY_PROXY/INTRADAY_REALISTIC 模式隔离；Allocator；007 订单事件；ExitEngine（默认关）；Kill 三分；包版本保持 0.3.10。
 
 ## 0.3.10 - 2026-08-02
 

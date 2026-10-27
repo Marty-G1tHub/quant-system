@@ -1,5 +1,7 @@
 # 0.3.9 审计报告
 
+> 归档；现行说明见 [`docs/`](../../../docs/README.md)。
+
 审计日期：2026-08-02（Asia/Shanghai）  
 结论：通过。Trading Copilot 的后验校准闭环已实现，未扩大交易权限。
 
