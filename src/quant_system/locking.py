@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import os
 import time
-from ctypes import WinDLL, byref, get_last_error
-from ctypes.wintypes import DWORD
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +25,10 @@ class FileLock:
         if pid <= 0:
             return False
         if os.name == "nt":
+            # 仅 Windows 才导入 ctypes.WinDLL；顶层导入会让 Linux/macOS 无法 import 本模块。
+            from ctypes import WinDLL, byref, get_last_error
+            from ctypes.wintypes import DWORD
+
             process_query_limited_information = 0x1000
             still_active = 259
             kernel32 = WinDLL("kernel32", use_last_error=True)
