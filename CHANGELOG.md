@@ -2,6 +2,16 @@
 
 ## Unreleased - 0.4.0 development
 
+### 2026-10 对标改进（分支 grokbot/improve-0.4，详见 reports/audit/v0.4.0-dev/RESEARCH_AND_CHANGES_2026-10.md）
+- **规则修正**：主板 ST 涨跌幅自 2026-07-06 起由 5% 改为 10%（上证发〔2026〕41号，可配置 `main_st_ratio_after_reform` / `main_st_reform_date`）；689 开头的科创板 CDR 归入科创板 20%；ST 识别改为名称前缀匹配，避免名称含 ST 字样的误判。
+- **成交量单位**：腾讯行情主板/创业板为"手"、科创板为"股"，统一换算为"股"；新增 `normalize_volume_to_shares` 自校准（amount/(volume×price)≈100 判为手）与只读体检 `scripts/audit_daily_bars.py`。**不改动 data/ 库**，历史 18,050 行"手"口径行需用户确认后迁移。
+- **风控**：单日亏损/回撤熔断只拦买入，不再拦截止损卖出；卖出不受"最低委托金额"限制；允许一次性清仓零股（数量==可卖数量），买入门槛不变。
+- **回测 DAILY_PROXY**：停牌/零成交不成交（买卖均是）；按上一交易日成交量×参与率(默认 5%，`participation_rate`)限制单笔数量，卖出支持部分成交并按比例分摊买入费用，输出 `capacity_limited.csv`；日内买入额/成交额累计后接入风控；修正年化期数少算 1 天。
+- **统计可信度**：新增 `backtest/stats.py`（Wilson 区间、PSR、DSR、最小样本长度、样本量告警），metrics.json 增加 `win_rate_ci95` / `probabilistic_sharpe_ratio` / `sample_warnings`。
+- **订单状态机**：已报/已确认/撤单中可进入 RECONCILIATION_ERROR，补 ACKNOWLEDGED→CANCELLED，新增状态表不变量测试。
+- **工程**：`FileLock` 的 Windows ctypes 改为惰性导入，Linux 下可直接跑测试；network 测试默认跳过（`--run-network` / `QUANT_RUN_NETWORK=1` 启用）；新增 ubuntu+windows CI；忽略 `.pytest_quant_test/`、`data/research_ws/`。
+- 测试：Linux 下 279 passed / 2 skipped（改进前 Linux 无法收集运行）；ruff check 通过。
+
 ### 文档与环境
 - docs 精简为 7 份必读 + 索引；历史全文在 reports/audit/；根 README 改为快速入口。
 - 2026-08-11：损坏 Codex 基座 .venv 用本机 Python 3.12 重建；启动脚本增加 venv 探活。
