@@ -42,3 +42,7 @@ reports/**
 Thumbs.db
 *.swp
 *~
+
+# pytest/本地研究临时目录
+.pytest_quant_test/
+data/research_ws/
