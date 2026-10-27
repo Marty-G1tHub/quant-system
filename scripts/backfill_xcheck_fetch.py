@@ -1,0 +1,207 @@
+#!/usr/bin/env python
+"""第二/第三数据源抓取（仅写 staging，用于交叉验证 ftshare 主数据）。
+
+- tencent：proxy.finance.qq.com newfqkline 不复权日K（全市场，含已退市）。量单位=手，额单位=万元，原样保存。
+- sina：akshare.stock_zh_a_daily（klc，量=股、额=元，不复权）+ hfq 复权因子，仅抽样；退市股 klc 不可用时
+  回退新浪 JSON K 线（量=股，无成交额，最多 1023 根）。
+全部串行限速、可续跑（xlog 记录）。失败只记录原因，不填值。
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import random
+import re
+import sqlite3
+import sys
+import time
+import warnings
+from pathlib import Path
+
+import requests
+
+warnings.filterwarnings("ignore")
+UA = {"User-Agent": "Mozilla/5.0"}
+TX = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+SINA_JSON = "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
+FT_DB = Path("/workspace/stock-bot/staging/ft_backfill.sqlite")
+DB = Path("/workspace/stock-bot/staging/xcheck.sqlite")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tx_daily(symbol TEXT, trade_date TEXT, open REAL, close REAL, high REAL, low REAL,
+ vol_lots REAL, amount_wan REAL, PRIMARY KEY(symbol, trade_date));
+CREATE TABLE IF NOT EXISTS sina_daily(symbol TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL,
+ volume REAL, amount REAL, turnover REAL, via TEXT, PRIMARY KEY(symbol, trade_date));
+CREATE TABLE IF NOT EXISTS sina_hfq(symbol TEXT, trade_date TEXT, hfq_factor REAL, PRIMARY KEY(symbol, trade_date));
+CREATE TABLE IF NOT EXISTS xlog(task TEXT, key TEXT, status TEXT, rows INTEGER, note TEXT, at TEXT, PRIMARY KEY(task,key));
+"""
+
+
+def prefix(code: str) -> str:
+    num, ex = code.split(".")
+    return ex.lower() + num
+
+
+def connect(p: Path):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(p, timeout=60)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(SCHEMA)
+    return con
+
+
+def done(con, task, key):
+    return con.execute("SELECT 1 FROM xlog WHERE task=? AND key=? AND status IN ('ok','empty')", (task, key)).fetchone()
+
+
+def xlog(con, task, key, status, rows, note=""):
+    con.execute("INSERT OR REPLACE INTO xlog VALUES(?,?,?,?,?,?)",
+                (task, key, status, rows, note, dt.datetime.now().isoformat(timespec="seconds")))
+    con.commit()
+
+
+def symbols(ft_db: Path, db: Path = DB, since: str = "2023-10-01") -> list[str]:
+    """全市场代码 = 交易所在市名单 ∪ 窗口内终止上市名单（delist>=since）∪ ftshare 快照中出现过的代码（含已更名的旧北交所代码）。"""
+    out: set[str] = set()
+    c = sqlite3.connect(db)
+    try:
+        for code, ex in c.execute(
+            "SELECT code, exchange FROM uni_lists WHERE delist_date IS NULL OR delist_date >= ?", (since,)
+        ):
+            out.add(f"{code}.{ex}")
+    except sqlite3.OperationalError:
+        pass
+    if ft_db.exists():
+        f = sqlite3.connect(ft_db)
+        out |= {r[0] for r in f.execute("SELECT DISTINCT trade_code FROM ft_daily")}
+    return sorted(out)
+
+
+def sample_symbols(ft_db: Path, n: int, seed: int = 20261027) -> list[str]:
+    """分层抽样：窗口内提前消失（退市/终止）的全部 + 各板块随机。种子固定可复现。"""
+    c = sqlite3.connect(ft_db)
+    last = {s: d for s, d in c.execute("SELECT trade_code, max(trade_date) FROM ft_daily GROUP BY 1")}
+    maxd = max(last.values())
+    gone = sorted(s for s, d in last.items() if d < maxd)
+    live = sorted(set(last) - set(gone))
+    rng = random.Random(seed)
+    bj = [s for s in live if s.endswith(".BJ")]
+    rest = [s for s in live if not s.endswith(".BJ")]
+    pick = set(gone[: n // 3]) | set(rng.sample(bj, min(len(bj), n // 8)))
+    pick |= set(rng.sample(rest, min(len(rest), n - len(pick))))
+    return sorted(pick)
+
+
+def fetch_tx(cli: requests.Session, code: str, start: str, end: str):
+    r = cli.get(TX, params={"param": f"{prefix(code)},day,{start},{end},2000,"}, headers=UA, timeout=30)
+    j = r.json()
+    d = (j.get("data") or {}).get(prefix(code))
+    if not d:
+        return None
+    return d.get("day") or []
+
+
+def cmd_tx(a):
+    con = connect(a.db)
+    s = requests.Session()
+    syms = symbols(a.ft_db, a.db)
+    si, sn = map(int, a.shard.split("/"))
+    syms = syms[si::sn]
+    for code in syms:
+        if done(con, "tx", code):
+            continue
+        rows = None
+        for att in range(4):
+            try:
+                rows = fetch_tx(s, code, a.start, a.end)
+                break
+            except Exception as e:  # noqa: BLE001
+                note = f"{type(e).__name__}: {str(e)[:80]}"
+                time.sleep(3 * 2**att)
+        else:
+            xlog(con, "tx", code, "failed", 0, note)
+            continue
+        if not rows:
+            xlog(con, "tx", code, "empty", 0, "接口无K线")
+        else:
+            con.executemany(
+                "INSERT OR REPLACE INTO tx_daily VALUES(?,?,?,?,?,?,?,?)",
+                [(code, r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]),
+                  float(r[8]) if len(r) > 8 and r[8] not in ("", None) else None) for r in rows],
+            )
+            xlog(con, "tx", code, "ok", len(rows))
+        time.sleep(a.sleep)
+
+
+def sina_json(cli, code):
+    r = cli.get(SINA_JSON, params={"symbol": prefix(code), "scale": 240, "ma": "no", "datalen": 1023},
+                headers=UA, timeout=30)
+    t = r.text.strip()
+    if not t or t == "null":
+        return []
+    return json.loads(re.sub(r"([{,])(\w+):", r'\1"\2":', t))
+
+
+def cmd_sina(a):
+    import akshare as ak
+
+    con = connect(a.db)
+    s = requests.Session()
+    syms = sample_symbols(a.ft_db, a.n) if a.n > 0 else symbols(a.ft_db, a.db)
+    si, sn = map(int, a.shard.split("/"))
+    syms = syms[si::sn]
+    for code in syms:
+        if done(con, "sina", code):
+            continue
+        pfx = prefix(code)
+        start, end = a.start.replace("-", ""), a.end.replace("-", "")
+        via, df = "klc", None
+        try:
+            df = ak.stock_zh_a_daily(pfx, start, end, "")
+        except Exception as e:  # noqa: BLE001
+            note = f"klc {type(e).__name__}: {str(e)[:60]}"
+        if df is None or len(df) == 0:
+            via = "json"
+            try:
+                js = sina_json(s, code)
+            except Exception as e:  # noqa: BLE001
+                xlog(con, "sina", code, "failed", 0, f"{note}; json {type(e).__name__}")
+                continue
+            rows = [(code, r["day"], float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]),
+                     float(r["volume"]), None, None, via) for r in js if start <= r["day"].replace("-", "") <= end]
+        else:
+            rows = [(code, str(r.date), r.open, r.high, r.low, r.close, r.volume, r.amount, r.turnover, via)
+                    for r in df.itertuples()]
+        con.executemany("INSERT OR REPLACE INTO sina_daily VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+        try:
+            f = ak.stock_zh_a_daily(pfx, adjust="hfq-factor")
+            con.executemany("INSERT OR REPLACE INTO sina_hfq VALUES(?,?,?)",
+                            [(code, str(r.date), float(r.hfq_factor)) for r in f.itertuples()])
+        except Exception as e:  # noqa: BLE001
+            xlog(con, "sina_hfq", code, "failed", 0, f"{type(e).__name__}: {str(e)[:60]}")
+        xlog(con, "sina", code, "ok" if rows else "empty", len(rows), via)
+        time.sleep(a.sleep)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("cmd", choices=["tx", "sina", "progress"])
+    p.add_argument("--db", type=Path, default=DB)
+    p.add_argument("--ft-db", type=Path, default=FT_DB)
+    p.add_argument("--start", default="2023-10-01")
+    p.add_argument("--end", default="2026-10-27")
+    p.add_argument("--n", type=int, default=500, help="抽样数；0=全市场")
+    p.add_argument("--sleep", type=float, default=0.5)
+    p.add_argument("--shard", default="0/1", help="i/n：只处理第 i 份（并行但限速）")
+    a = p.parse_args(argv)
+    if a.cmd == "progress":
+        con = connect(a.db)
+        for r in con.execute("SELECT task,status,count(*),sum(rows) FROM xlog GROUP BY 1,2"):
+            print(r)
+        return
+    {"tx": cmd_tx, "sina": cmd_sina}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
