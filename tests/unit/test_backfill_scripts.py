@@ -1,0 +1,95 @@
+"""数据补全脚本（scripts/）的纯逻辑单测：清洗、备份、代码过滤、腾讯量单位判定。"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import sqlite3
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _make_db(path: Path) -> None:
+    con = sqlite3.connect(path)
+    con.executescript(
+        """
+        CREATE TABLE daily_bars(symbol TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL,
+          volume REAL, amount REAL, adjustment TEXT, data_source TEXT, PRIMARY KEY(symbol, trade_date, adjustment));
+        CREATE TABLE intraday_snapshots(id INTEGER PRIMARY KEY, symbol TEXT, name TEXT, trade_date TEXT,
+          prev_close REAL, limit_up REAL, limit_down REAL);
+        CREATE TABLE data_quality_events(id INTEGER PRIMARY KEY, event_time TEXT, trade_date TEXT, provider TEXT,
+          severity TEXT, check_name TEXT, details_json TEXT, created_at TEXT);
+        """
+    )
+    # 腾讯“手”行：amount/(volume*close)≈100；新浪“股”行：≈1
+    con.execute("INSERT INTO daily_bars VALUES('000001','2026-01-05',10,10,10,10,1000,1000000,'none','tencent')")
+    con.execute("INSERT INTO daily_bars VALUES('000002','2026-01-05',10,10,10,10,100000,1000000,'none','baostock')")
+    con.execute("INSERT INTO intraday_snapshots VALUES(1,'600001','*ST甲','2026-07-28',10,10.5,9.5)")  # 仍是 5%
+    con.execute("INSERT INTO intraday_snapshots VALUES(2,'600002','*ST乙','2026-07-28',10,11.0,9.0)")  # 已是 10%
+    con.commit()
+    con.close()
+
+
+def test_cleanup_volume_and_st_limit_dry_run_then_apply(tmp_path: Path) -> None:
+    mod = _load("cleanup_daily_volume_units")
+    db = tmp_path / "t.db"
+    _make_db(db)
+    out = tmp_path / "d.json"
+    assert mod.main(["--db", str(db), "--out", str(out)]) == 0
+    con = sqlite3.connect(db)
+    assert con.execute("SELECT volume FROM daily_bars WHERE symbol='000001'").fetchone()[0] == 1000  # 干跑不改
+    assert mod.main(["--db", str(db), "--out", str(out), "--apply"]) == 0
+    assert con.execute("SELECT volume FROM daily_bars WHERE symbol='000001'").fetchone()[0] == 100000
+    assert con.execute("SELECT volume FROM daily_bars WHERE symbol='000002'").fetchone()[0] == 100000  # 股行不变
+    assert con.execute("SELECT limit_up, limit_down FROM intraday_snapshots WHERE id=1").fetchone() == (11.0, 9.0)
+    assert con.execute("SELECT limit_up FROM intraday_snapshots WHERE id=2").fetchone()[0] == 11.0
+    assert con.execute("SELECT count(*) FROM data_quality_events").fetchone()[0] == 1
+    # 幂等：再跑不再有改动
+    assert mod.main(["--db", str(db), "--out", str(out), "--apply"]) == 0
+    assert con.execute("SELECT volume FROM daily_bars WHERE symbol='000001'").fetchone()[0] == 100000
+    con.close()
+
+
+def test_backup_snapshot_has_valid_sha256(tmp_path: Path) -> None:
+    mod = _load("backup_db_snapshot")
+    db = tmp_path / "t.db"
+    _make_db(db)
+    dst, digest = mod.backup(db, tmp_path / "bk", "unit")
+    assert hashlib.sha256(dst.read_bytes()).hexdigest() == digest
+    assert (dst.parent / (dst.name + ".sha256")).read_text().startswith(digest)
+    assert sqlite3.connect(dst).execute("SELECT count(*) FROM daily_bars").fetchone()[0] == 2
+
+
+def test_loader_only_accepts_a_share_codes() -> None:
+    mod = _load("backfill_load")
+    assert mod.is_a_share("600000.SH") and mod.is_a_share("688001.SH")
+    assert mod.is_a_share("000001.SZ") and mod.is_a_share("300750.SZ")
+    assert mod.is_a_share("430047.BJ") and mod.is_a_share("920001.BJ")
+    assert not mod.is_a_share("900901.SH")  # B 股
+    assert not mod.is_a_share("200011.SZ")  # B 股
+    assert not mod.is_a_share("510300.SH")  # 基金
+    assert mod.base_name("*ST美丽") == "美丽"
+
+
+def test_tencent_volume_unit_inference() -> None:
+    mod = _load("backfill_validate")
+    t = pd.DataFrame(
+        {
+            "vol_lots": [1000.0, 100000.0],
+            "amount_wan": [100.0, 100.0],  # 100 万元 = 1e6 元
+            "close": [10.0, 10.0],
+        }
+    )
+    out = mod.tx_to_shares(t)
+    assert list(out["tx_volume"]) == [100000.0, 100000.0]
