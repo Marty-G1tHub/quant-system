@@ -109,3 +109,46 @@ def test_terminal_order_cannot_be_reopened(tmp_path: Path) -> None:
 
     with pytest.raises(OrderStateError, match="终态订单不可转换"):
         machine.transition("client-1", OrderStatus.SUBMITTED, _time(32))
+
+
+def test_transition_table_invariants() -> None:
+    """状态表的结构性不变量：终态无出边、所有状态都有出路、每个非终态都能走到终态。"""
+
+    from quant_system.execution.order_state_machine import ALLOWED_TRANSITIONS, TERMINAL_STATES
+
+    # 1. 终态不允许任何出边（FILLED 之后不能再变回 SUBMITTED 之类）
+    for state in TERMINAL_STATES:
+        assert not ALLOWED_TRANSITIONS.get(state), f"终态 {state} 不应有出边"
+    # 2. 表中出现的所有目标状态都是合法枚举
+    for source, targets in ALLOWED_TRANSITIONS.items():
+        assert isinstance(source, OrderStatus)
+        assert all(isinstance(target, OrderStatus) for target in targets)
+        assert source not in targets or source == OrderStatus.PARTIALLY_FILLED
+    # 3. 每个非终态都能到达至少一个终态（无死锁订单）
+    for start in OrderStatus:
+        if start in TERMINAL_STATES:
+            continue
+        seen = {start}
+        frontier = [start]
+        reachable_terminal = False
+        while frontier:
+            current = frontier.pop()
+            for nxt in ALLOWED_TRANSITIONS.get(current, set()):
+                if nxt in TERMINAL_STATES:
+                    reachable_terminal = True
+                if nxt not in seen:
+                    seen.add(nxt)
+                    frontier.append(nxt)
+        assert reachable_terminal, f"{start} 无法到达终态"
+    # 4. 券商状态不确定时必须能进入对账错误，不能卡在中间态
+    for state in (
+        OrderStatus.SUBMITTED,
+        OrderStatus.ACKNOWLEDGED,
+        OrderStatus.PARTIALLY_FILLED,
+        OrderStatus.CANCEL_PENDING,
+        OrderStatus.UNKNOWN,
+    ):
+        assert OrderStatus.RECONCILIATION_ERROR in ALLOWED_TRANSITIONS[state]
+    # 5. 不允许在风控通过前直接进入已报
+    assert OrderStatus.SUBMITTED not in ALLOWED_TRANSITIONS[OrderStatus.CREATED]
+    assert OrderStatus.FILLED not in ALLOWED_TRANSITIONS[OrderStatus.RISK_CHECKED]

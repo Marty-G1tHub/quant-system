@@ -56,15 +56,18 @@ ALLOWED_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
         OrderStatus.REJECTED,
         OrderStatus.EXPIRED,
         OrderStatus.UNKNOWN,
+        OrderStatus.RECONCILIATION_ERROR,
     },
     OrderStatus.ACKNOWLEDGED: {
         OrderStatus.PARTIALLY_FILLED,
         OrderStatus.FILLED,
         OrderStatus.CANCEL_PENDING,
         OrderStatus.CANCELED,
+        OrderStatus.CANCELLED,
         OrderStatus.REJECTED,
         OrderStatus.EXPIRED,
         OrderStatus.UNKNOWN,
+        OrderStatus.RECONCILIATION_ERROR,
     },
     OrderStatus.PARTIALLY_FILLED: {
         OrderStatus.PARTIALLY_FILLED,
@@ -82,6 +85,7 @@ ALLOWED_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
         OrderStatus.PARTIALLY_FILLED,
         OrderStatus.FILLED,
         OrderStatus.UNKNOWN,
+        OrderStatus.RECONCILIATION_ERROR,
     },
     OrderStatus.UNKNOWN: {
         OrderStatus.SUBMITTED,
