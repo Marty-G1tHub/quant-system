@@ -375,6 +375,8 @@ class TradingRulesSettings(BaseModel):
     tick_size: Annotated[float, Field(gt=0)] = 0.01
     main_ratio: Annotated[float, Field(gt=0, lt=1)] = 0.10
     main_st_ratio: Annotated[float, Field(gt=0, lt=1)] = 0.05
+    main_st_ratio_after_reform: Annotated[float, Field(gt=0, lt=1)] = 0.10
+    main_st_reform_date: str = Field(default="2026-07-06", pattern=r"^\d{4}-\d{2}-\d{2}$")
     chinext_ratio_before_reform: Annotated[float, Field(gt=0, lt=1)] = 0.10
     chinext_ratio_after_reform: Annotated[float, Field(gt=0, lt=1)] = 0.20
     star_ratio: Annotated[float, Field(gt=0, lt=1)] = 0.20

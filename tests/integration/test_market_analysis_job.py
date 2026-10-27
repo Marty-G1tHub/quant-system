@@ -228,8 +228,9 @@ def test_price_limit_enrichment_recomputes_invalid_source_limits_and_uses_quote_
     enriched = market_analysis._enrich_price_limits(quotes, universe, target)
 
     st_row = enriched.loc[enriched["symbol"] == "000001"].iloc[0]
-    assert st_row["limit_up"] == pytest.approx(10.5)
-    assert st_row["limit_down"] == pytest.approx(9.5)
+    # 2026-07-06 起主板 ST 涨跌幅为 10%（此前 5%）；测试日 2026-07-29 已在新规之后
+    assert st_row["limit_up"] == pytest.approx(11.0)
+    assert st_row["limit_down"] == pytest.approx(9.0)
     assert bool(st_row["is_limit_up"])
     new_stock = enriched.loc[enriched["symbol"] == "688825"].iloc[0]
     assert pd.isna(new_stock["limit_up"])

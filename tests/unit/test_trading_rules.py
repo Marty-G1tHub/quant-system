@@ -41,3 +41,28 @@ def test_legacy_ipo_first_day_has_asymmetric_limits() -> None:
     rule = price_limit_rule("001234", "示例", listing, listing, 1)
     assert rule.name == "LEGACY_IPO_FIRST_DAY"
     assert limit_prices(10.0, rule) == (14.4, 6.4)
+
+
+def test_main_board_st_limit_changes_from_2026_07_06() -> None:
+    """沪深主板 ST/*ST 涨跌幅自 2026-07-06 起由 5% 调整为 10%。"""
+
+    before = price_limit_rule("600001", "ST示例", date(2026, 7, 3))
+    after = price_limit_rule("600001", "*ST示例", date(2026, 7, 6))
+    assert before.ratio == Decimal("0.05")
+    assert after.ratio == Decimal("0.10")
+    assert limit_prices(10.0, after) == (11.0, 9.0)
+    # 创业板/科创板 ST 本来就是 20%，北交所 ST 是 30%，不受主板调整影响
+    assert price_limit_rule("300001", "ST示例", date(2026, 8, 1)).ratio == Decimal("0.20")
+    assert price_limit_rule("688001", "*ST示例", date(2026, 8, 1)).ratio == Decimal("0.20")
+    assert price_limit_rule("830001", "ST示例", date(2026, 8, 1)).ratio == Decimal("0.30")
+
+
+def test_star_cdr_689_uses_star_limit() -> None:
+    rule = price_limit_rule("689009", "九号公司", date(2026, 8, 1))
+    assert rule.name == "STAR"
+    assert rule.ratio == Decimal("0.20")
+
+
+def test_st_detection_is_prefix_based() -> None:
+    assert price_limit_rule("600001", "ASTRA示例", date(2026, 1, 1)).name == "MAIN"
+    assert price_limit_rule("600001", "S*ST示例", date(2026, 1, 1)).name == "MAIN_ST"

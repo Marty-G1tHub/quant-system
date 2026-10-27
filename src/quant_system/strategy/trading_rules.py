@@ -9,6 +9,10 @@ DEFAULT_RULES: dict[str, Any] = {
     "tick_size": 0.01,
     "main_ratio": 0.10,
     "main_st_ratio": 0.05,
+    # 2026-07-06 起沪深主板风险警示股票（ST/*ST）涨跌幅由 5% 调整为 10%
+    # （上证发〔2026〕41号《上海证券交易所交易规则（2026年修订）》及深交所同步修订）。
+    "main_st_ratio_after_reform": 0.10,
+    "main_st_reform_date": "2026-07-06",
     "chinext_ratio_before_reform": 0.10,
     "chinext_ratio_after_reform": 0.20,
     "star_ratio": 0.20,
@@ -43,11 +47,22 @@ def _decimal(config: dict[str, Any], key: str) -> Decimal:
 def _board(symbol: str) -> str:
     if symbol.startswith(("4", "8", "92")):
         return "BSE"
-    if symbol.startswith("688"):
+    # 688 为科创板普通股票，689 为科创板存托凭证（CDR，例如 689009），均适用 20% 涨跌幅。
+    if symbol.startswith(("688", "689")):
         return "STAR"
     if symbol.startswith(("300", "301")):
         return "CHINEXT"
     return "MAIN"
+
+
+def _is_risk_warning(name: str) -> bool:
+    """名称带 ST / *ST（含 S*ST、SST 历史写法）前缀才视为风险警示股票。
+
+    旧实现用 ``"ST" in name`` 做子串匹配，名称中任意位置出现 ST 字母都会被误判。
+    """
+
+    normalized = str(name or "").strip().upper().replace("＊", "*")
+    return normalized.startswith(("ST", "*ST", "S*ST", "SST"))
 
 
 def price_limit_rule(
@@ -110,8 +125,13 @@ def price_limit_rule(
             else "chinext_ratio_before_reform"
         )
         return PriceLimitRule("CHINEXT", _decimal(rules, ratio_key), tick=tick)
-    if "ST" in name.upper():
-        return PriceLimitRule("MAIN_ST", _decimal(rules, "main_st_ratio"), tick=tick)
+    if _is_risk_warning(name):
+        st_ratio_key = (
+            "main_st_ratio_after_reform"
+            if trade_date >= date.fromisoformat(str(rules["main_st_reform_date"]))
+            else "main_st_ratio"
+        )
+        return PriceLimitRule("MAIN_ST", _decimal(rules, st_ratio_key), tick=tick)
     return PriceLimitRule("MAIN", _decimal(rules, "main_ratio"), tick=tick)
 
 
