@@ -71,6 +71,9 @@ DEFAULT_BROKER: dict[str, Any] = {
     "slippage_rate": 0.0005,
     "reject_buy_at_limit": True,
     "reject_sell_at_limit": True,
+    # 单笔成交量不得超过上一交易日成交量（股）的该比例；<=0 表示关闭。日线代理看不到竞价/盘口，
+    # 这是对流动性的保守上限（RQAlpha 默认 25%，Qlib 常用 20%，本系统取更保守的 5%）。
+    "participation_rate": 0.05,
 }
 
 
@@ -130,9 +133,12 @@ def run_daily_proxy_backtest(
     trades: list[dict[str, Any]] = []
     unfilled: list[dict[str, Any]] = []
     risk_rejections: list[dict[str, Any]] = []
+    capacity_events: list[dict[str, Any]] = []
     equity_records: list[dict[str, Any]] = []
     order_ids: set[str] = set()
     last_close: dict[str, float] = {}
+    # 容量上限只能使用“开盘前已知”的上一交易日成交量，不能用 D+1 全天成交量（否则是前视）
+    last_volume: dict[str, float] = {}
     last_names: dict[str, str] = {}
     date_index = {value: index for index, value in enumerate(trade_dates)}
 
@@ -144,6 +150,9 @@ def run_daily_proxy_backtest(
             if name_value is not None and str(name_value).strip():
                 last_names[symbol_key] = str(name_value).strip()
         daily_orders = 0
+        daily_buy_value = 0.0
+        daily_turnover_value = 0.0
+        participation_rate = float(broker_settings.get("participation_rate") or 0.0)
 
         for symbol, position in list(positions.items()):
             if position.buy_date >= trade_date:
@@ -154,6 +163,9 @@ def run_daily_proxy_backtest(
                 continue
             open_price = _number(row.get("open"))
             previous_close = _number(row.get("preclose")) or last_close.get(symbol, 0.0)
+            if _number(row.get("volume")) <= 0:
+                unfilled.append(_unfilled(trade_date, symbol, "SELL", "SUSPENDED"))
+                continue
             if open_price <= 0 or previous_close <= 0:
                 unfilled.append(_unfilled(trade_date, symbol, "SELL", "INVALID_OPEN"))
                 continue
@@ -169,12 +181,23 @@ def run_daily_proxy_backtest(
                 unfilled.append(_unfilled(trade_date, symbol, "SELL", "AT_LIMIT_DOWN"))
                 continue
             exit_price = max(0.01, open_price * (1 - float(broker_settings["slippage_rate"])))
+            sell_quantity = position.quantity
+            if participation_rate > 0:
+                cap = _volume_cap(last_volume.get(symbol, 0.0), participation_rate)
+                if cap < sell_quantity:
+                    capacity_events.append(
+                        _capacity_event(trade_date, symbol, "SELL", sell_quantity, cap)
+                    )
+                    if cap <= 0:
+                        unfilled.append(_unfilled(trade_date, symbol, "SELL", "VOLUME_CAP"))
+                        continue
+                    sell_quantity = cap
             event_time = _event_time(trade_date, 9, 25)
             client_id = f"backtest:{trade_date}:{symbol}:SELL"
             decision = RiskEngine.evaluate_constraints(
                 risk_settings,
                 Side.SELL,
-                position.quantity,
+                sell_quantity,
                 exit_price,
                 {"cash": cash, "equity": cash},
                 MarketRegime.NEUTRAL,
@@ -182,6 +205,7 @@ def run_daily_proxy_backtest(
                 event_time,
                 duplicate=client_id in order_ids,
                 daily_order_count=daily_orders,
+                available_quantity=position.quantity,
             )
             if not decision.allowed:
                 risk_rejections.append(
@@ -190,34 +214,40 @@ def run_daily_proxy_backtest(
                 continue
             order_ids.add(client_id)
             daily_orders += 1
-            proceeds = exit_price * position.quantity
+            proceeds = exit_price * sell_quantity
             exit_fees = _fees(proceeds, Side.SELL, broker_settings)
             cash += proceeds - exit_fees
-            total_cost = position.average_cost * position.quantity + position.entry_fees
+            daily_turnover_value += proceeds
+            sold_fraction = sell_quantity / position.quantity
+            sold_entry_fees = position.entry_fees * sold_fraction
+            total_cost = position.average_cost * sell_quantity + sold_entry_fees
             pnl = proceeds - exit_fees - total_cost
             holding_days = date_index[trade_date] - date_index[position.buy_date]
             trades.append(
                 {
                     "symbol": symbol,
                     "name": str(
-                        (day_rows.get(symbol) or {}).get("name")
-                        or last_names.get(symbol)
-                        or ""
+                        (day_rows.get(symbol) or {}).get("name") or last_names.get(symbol) or ""
                     ),
                     "signal_date": position.signal_date.isoformat(),
                     "entry_date": position.buy_date.isoformat(),
                     "exit_date": trade_date.isoformat(),
                     "entry": position.average_cost,
                     "exit": exit_price,
-                    "quantity": position.quantity,
-                    "entry_fees": position.entry_fees,
+                    "quantity": sell_quantity,
+                    "entry_fees": sold_entry_fees,
                     "exit_fees": exit_fees,
                     "pnl": pnl,
                     "return": pnl / total_cost if total_cost else 0.0,
                     "holding_days": holding_days,
                 }
             )
-            del positions[symbol]
+            if sell_quantity >= position.quantity:
+                del positions[symbol]
+            else:
+                # 成交量上限造成部分成交：剩余仓位保留，次日继续尝试卖出
+                position.quantity -= sell_quantity
+                position.entry_fees -= sold_entry_fees
 
         opening_equity = cash + sum(
             position.quantity
@@ -244,6 +274,9 @@ def run_daily_proxy_backtest(
                 continue
             open_price = _number(row.get("open"))
             previous_close = _number(row.get("preclose")) or last_close.get(candidate.symbol, 0.0)
+            if _number(row.get("volume")) <= 0:
+                unfilled.append(_unfilled(trade_date, candidate.symbol, "BUY", "SUSPENDED"))
+                continue
             if open_price <= 0 or previous_close <= 0:
                 unfilled.append(_unfilled(trade_date, candidate.symbol, "BUY", "INVALID_OPEN"))
                 continue
@@ -281,6 +314,13 @@ def run_daily_proxy_backtest(
             )
             quantity = int(min(target_value, exposure_room, cash_room) / entry_price) // LOT_SIZE
             quantity *= LOT_SIZE
+            if participation_rate > 0 and quantity > 0:
+                cap = _volume_cap(last_volume.get(candidate.symbol, 0.0), participation_rate)
+                if cap < quantity:
+                    capacity_events.append(
+                        _capacity_event(trade_date, candidate.symbol, "BUY", quantity, cap)
+                    )
+                    quantity = cap
             while (
                 quantity > 0
                 and entry_price * quantity
@@ -307,8 +347,8 @@ def run_daily_proxy_backtest(
                 daily_order_count=daily_orders,
                 current_symbol_value=0.0,
                 position_count=len(positions),
-                daily_buy_value=0.0,
-                daily_turnover_value=0.0,
+                daily_buy_value=daily_buy_value,
+                daily_turnover_value=daily_turnover_value,
                 opening_equity=opening_equity,
                 peak_equity=max(
                     initial_cash,
@@ -326,6 +366,8 @@ def run_daily_proxy_backtest(
             value = entry_price * quantity
             fees = _fees(value, Side.BUY, broker_settings)
             cash -= value + fees
+            daily_buy_value += value
+            daily_turnover_value += value
             positions[candidate.symbol] = BacktestPosition(
                 candidate.symbol,
                 quantity,
@@ -437,6 +479,9 @@ def run_daily_proxy_backtest(
             close = _number(row.get("close"))
             if close > 0:
                 last_close[symbol] = close
+            volume_today = _number(row.get("volume"))
+            if volume_today > 0:
+                last_volume[symbol] = volume_today
         closing_equity = cash + sum(
             position.quantity * last_close.get(symbol, position.average_cost)
             for symbol, position in positions.items()
@@ -464,6 +509,7 @@ def run_daily_proxy_backtest(
         trades,
         unfilled,
         risk_rejections,
+        capacity_events,
     )
 
 
@@ -631,6 +677,24 @@ def _event_time(trade_date: date, hour: int, minute: int) -> datetime:
     return datetime.combine(trade_date, time(hour, minute), tzinfo=ZoneInfo("Asia/Shanghai"))
 
 
+def _volume_cap(prior_volume_shares: float, participation_rate: float) -> int:
+    """按上一交易日成交量（股）和参与率计算本笔最多可成交的股数（向下取整到 100 股）。"""
+
+    return int(max(0.0, prior_volume_shares) * participation_rate) // LOT_SIZE * LOT_SIZE
+
+
+def _capacity_event(
+    trade_date: date, symbol: str, side: str, wanted: int, allowed: int
+) -> dict[str, Any]:
+    return {
+        "trade_date": trade_date.isoformat(),
+        "symbol": symbol,
+        "side": side,
+        "wanted_quantity": wanted,
+        "allowed_quantity": allowed,
+    }
+
+
 def _unfilled(trade_date: date, symbol: str, side: str, reason: str) -> dict[str, Any]:
     return {
         "trade_date": trade_date.isoformat(),
@@ -666,7 +730,9 @@ def _write_outputs(
     trades: list[dict[str, Any]],
     unfilled: list[dict[str, Any]],
     risk_rejections: list[dict[str, Any]],
+    capacity_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    capacity_events = capacity_events or []
     equity = pd.DataFrame(equity_records)
     equity["trade_date"] = pd.to_datetime(equity["trade_date"])
     equity = equity.set_index("trade_date")
@@ -700,7 +766,9 @@ def _write_outputs(
         if not trade_frame.empty
         else pd.Series(dtype=float)
     )
-    periods = max(1, len(equity) - 1)
+    # equity 的第一行相对 initial_cash 已经过了一个交易日，因此区间数 = 行数（原先少算 1 天，
+    # 会系统性高估短样本的年化收益）。
+    periods = max(1, len(equity))
     total_return = float(equity["equity"].iloc[-1] / initial_cash - 1)
     annualized = (
         float((equity["equity"].iloc[-1] / initial_cash) ** (252 / periods) - 1)
@@ -737,6 +805,7 @@ def _write_outputs(
         "max_consecutive_losses": _max_run(trade_returns < 0),
         "unfilled_count": len(unfilled),
         "risk_rejection_count": len(risk_rejections),
+        "capacity_limited_count": len(capacity_events),
         "trading_days": len(equity),
         "daily_proxy": True,
         "backtest_mode": "DAILY_PROXY",
@@ -763,6 +832,10 @@ def _write_outputs(
         risk_rejections,
         columns=["trade_date", "symbol", "side", "reasons"],
     ).to_csv(output_dir / "risk_rejections.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(
+        capacity_events,
+        columns=["trade_date", "symbol", "side", "wanted_quantity", "allowed_quantity"],
+    ).to_csv(output_dir / "capacity_limited.csv", index=False, encoding="utf-8-sig")
     equity.reset_index().to_csv(output_dir / "equity.csv", index=False, encoding="utf-8-sig")
     monthly.rename("return").to_csv(output_dir / "monthly_returns.csv", encoding="utf-8-sig")
     (output_dir / "metrics.json").write_text(

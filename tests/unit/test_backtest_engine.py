@@ -153,3 +153,72 @@ def test_next_day_post_open_fields_cannot_change_pending_order_fill(tmp_path: Pa
     assert first["entry_date"] == second["entry_date"]
     assert first["entry"] == pytest.approx(second["entry"])
     assert first["quantity"] == second["quantity"]
+
+
+def _run(frame: pd.DataFrame, folder: Path, **broker: object) -> dict[str, object]:
+    return run_daily_proxy_backtest(
+        frame,
+        folder,
+        100_000.0,
+        strategy_config=_strategy(),
+        risk_config={"minimum_available_cash": 0.0, "minimum_order_value": 100.0},
+        broker_config=dict(broker),
+    )
+
+
+def test_suspended_entry_day_is_unfilled(tmp_path: Path) -> None:
+    frame = _bars()
+    entry_index = frame.index[26]
+    frame.loc[entry_index, "volume"] = 0
+    metrics = _run(frame, tmp_path)
+
+    unfilled = pd.read_csv(tmp_path / "unfilled.csv")
+    assert "SUSPENDED" in set(unfilled["reason"])
+    assert metrics["trade_count"] == 0
+
+
+def test_participation_cap_limits_entry_quantity(tmp_path: Path) -> None:
+    baseline_dir = tmp_path / "base"
+    capped_dir = tmp_path / "capped"
+    _run(_bars(), baseline_dir)
+    frame = _bars()
+    # 信号日(索引25)的成交量决定 D+1 可成交的容量：压到 20000 股、参与率 5% => 最多 1000 股
+    frame.loc[frame.index[25], "volume"] = 20_000
+    metrics = _run(frame, capped_dir)
+
+    base_qty = int(pd.read_csv(baseline_dir / "trades.csv").loc[0, "quantity"])
+    capped = pd.read_csv(capped_dir / "trades.csv")
+    assert base_qty > 1_000
+    assert int(capped.loc[0, "quantity"]) == 1_000
+    assert metrics["capacity_limited_count"] >= 1
+    assert (capped_dir / "capacity_limited.csv").exists()
+
+
+def test_participation_cap_can_be_disabled(tmp_path: Path) -> None:
+    frame = _bars()
+    frame.loc[frame.index[25], "volume"] = 20_000
+    _run(_bars(), tmp_path / "a")
+    base = pd.read_csv(tmp_path / "a" / "trades.csv")
+    _run(frame, tmp_path / "b", participation_rate=0)
+    off = pd.read_csv(tmp_path / "b" / "trades.csv")
+    assert int(off.loc[0, "quantity"]) == int(base.loc[0, "quantity"])
+
+
+def test_partial_sell_keeps_remainder_and_prorates_fees(tmp_path: Path) -> None:
+    frame = _bars()
+    # 买入日(索引26)成交量很小 => 次日(27)卖出容量受限，只能分批卖出
+    frame.loc[frame.index[26], "volume"] = 30_000
+    _run(frame, tmp_path)
+    trades = pd.read_csv(tmp_path / "trades.csv")
+    first = trades.iloc[0]
+    assert len(trades) >= 2
+    assert int(first["quantity"]) == 1_500
+    total_entry_fees = trades["entry_fees"].sum()
+    assert total_entry_fees > 0
+    assert trades["quantity"].sum() > int(first["quantity"])
+
+
+def test_annualization_uses_number_of_return_periods(tmp_path: Path) -> None:
+    metrics = _run(_bars(), tmp_path)
+    expected = (1 + float(metrics["total_return"])) ** (252 / int(metrics["trading_days"])) - 1
+    assert float(metrics["annualized_return"]) == pytest.approx(expected)
