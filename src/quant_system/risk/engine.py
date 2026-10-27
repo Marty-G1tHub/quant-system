@@ -162,9 +162,20 @@ class RiskEngine:
             reasons.append("KILL_SWITCH 存在")
         if side == Side.BUY and regime in {MarketRegime.RISK_OFF, MarketRegime.HALT}:
             reasons.append(f"市场状态 {regime.value} 禁止新开仓")
-        if quantity <= 0 or quantity % LOT_SIZE != 0:
-            reasons.append("买卖数量必须为正的 100 股整数手")
-        if price <= 0 or price * quantity < float(config["minimum_order_value"]):
+        # 卖出允许“清仓零股”：A 股规则下不足 100 股的零股必须一次性卖出，
+        # 且持仓 250 股时可以一笔卖出 250 股；只有买入必须是 100 股整数倍。
+        odd_lot_liquidation = (
+            side == Side.SELL
+            and available_quantity is not None
+            and quantity > 0
+            and quantity == available_quantity
+        )
+        if quantity <= 0 or (quantity % LOT_SIZE != 0 and not odd_lot_liquidation):
+            reasons.append("买入数量必须为正的 100 股整数手（卖出仅允许整手或一次性清仓零股）")
+        if price <= 0:
+            reasons.append("委托价格无效")
+        elif side == Side.BUY and price * quantity < float(config["minimum_order_value"]):
+            # 最低金额只用于避免碎单买入；卖出（尤其是止损/清仓）不能被它卡住
             reasons.append("委托金额低于最低有效金额")
         age = (evaluation_time - quote_time).total_seconds()
         if age < 0 or age > int(config["data_max_age_seconds"]):
@@ -203,12 +214,19 @@ class RiskEngine:
             ) + 1e-12:
                 reasons.append("超过单日最大成交金额")
         current_equity = float(account.get("equity", 0))
-        if opening_equity and current_equity < opening_equity * (
-            1 - float(config.get("max_daily_loss_ratio", 1.0))
+        # 单日亏损/回撤熔断的目的是“停止开新仓”。若卖出也被拦，账户越亏越卖不出去，
+        # 熔断反而放大风险，所以这两条只约束买入（与 NautilusTrader 的 REDUCING 状态一致）。
+        if (
+            side == Side.BUY
+            and opening_equity
+            and current_equity
+            < opening_equity * (1 - float(config.get("max_daily_loss_ratio", 1.0)))
         ):
             reasons.append("达到单日最大亏损")
-        if peak_equity and current_equity < peak_equity * (
-            1 - float(config.get("max_drawdown_halt", 1.0))
+        if (
+            side == Side.BUY
+            and peak_equity
+            and current_equity < peak_equity * (1 - float(config.get("max_drawdown_halt", 1.0)))
         ):
             reasons.append("达到最大回撤熔断线")
         if side == Side.BUY and quote_price and quote_price > 0:

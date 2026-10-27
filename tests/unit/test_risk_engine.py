@@ -125,3 +125,53 @@ def test_evaluate_order_uses_trade_date_and_quote_price(tmp_path: Path) -> None:
     )
     assert event is not None
     assert event["trade_date"] == trade_day.isoformat()
+
+
+def _sell(quantity: int, available: int, **state: object):
+    return RiskEngine.evaluate_constraints(
+        CONFIG,
+        Side.SELL,
+        quantity,
+        20.0,
+        {"cash": 50_000.0, "market_value": 20_000.0, "equity": 70_000.0},
+        MarketRegime.NEUTRAL,
+        NOW,
+        NOW,
+        available_quantity=available,
+        **state,
+    )
+
+
+def test_circuit_breakers_block_buy_but_never_block_sell() -> None:
+    """单日亏损/回撤熔断只能停止开新仓，不能把止损卖出也拦下。"""
+
+    breaker = {"opening_equity": 100_000.0, "peak_equity": 120_000.0}
+    assert _sell(500, 500, **breaker).allowed is True
+
+
+def test_sell_can_liquidate_odd_lot_and_small_position() -> None:
+    # 清仓零股：一次性卖出全部 50 股，金额 1000 元也不被“最低金额”拦截
+    assert _sell(50, 50).allowed is True
+    # 250 股持仓一笔全卖
+    assert _sell(250, 250).allowed is True
+
+
+def test_sell_partial_odd_lot_is_rejected() -> None:
+    decision = _sell(150, 250)
+    assert decision.allowed is False
+    assert any("100 股整数手" in reason for reason in decision.reasons)
+
+
+def test_buy_still_requires_lot_and_minimum_value() -> None:
+    small = RiskEngine.evaluate_constraints(
+        CONFIG,
+        Side.BUY,
+        50,
+        20.0,
+        {"cash": 500_000.0, "market_value": 0.0, "equity": 500_000.0},
+        MarketRegime.NEUTRAL,
+        NOW,
+        NOW,
+    )
+    assert small.allowed is False
+    assert "委托金额低于最低有效金额" in small.reasons
