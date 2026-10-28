@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS tx_daily(symbol TEXT, trade_date TEXT, open REAL, clo
 CREATE TABLE IF NOT EXISTS sina_daily(symbol TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL,
  volume REAL, amount REAL, turnover REAL, via TEXT, PRIMARY KEY(symbol, trade_date));
 CREATE TABLE IF NOT EXISTS sina_hfq(symbol TEXT, trade_date TEXT, hfq_factor REAL, PRIMARY KEY(symbol, trade_date));
+CREATE TABLE IF NOT EXISTS tx_turnover(symbol TEXT, trade_date TEXT, turnover_pct REAL, PRIMARY KEY(symbol, trade_date));
 CREATE TABLE IF NOT EXISTS xlog(task TEXT, key TEXT, status TEXT, rows INTEGER, note TEXT, at TEXT, PRIMARY KEY(task,key));
 """
 
@@ -134,6 +135,34 @@ def cmd_tx(a):
         time.sleep(a.sleep)
 
 
+def cmd_tx_turnover(a):
+    """补抓腾讯日 K 第 8 列换手率（%，两位小数），仅用于与新浪 klc 换手率逐行交叉验证；只处理 tx 已 ok 的代码。"""
+    con = connect(a.db)
+    s = requests.Session()
+    syms = [r[0] for r in con.execute("SELECT key FROM xlog WHERE task='tx' AND status='ok' ORDER BY key")]
+    si, sn = map(int, a.shard.split("/"))
+    for code in syms[si::sn]:
+        if done(con, "tx_to", code):
+            continue
+        rows = None
+        note = ""
+        for att in range(4):
+            try:
+                rows = fetch_tx(s, code, a.start, a.end)
+                break
+            except Exception as e:  # noqa: BLE001
+                note = f"{type(e).__name__}: {str(e)[:80]}"
+                time.sleep(3 * 2**att)
+        else:
+            xlog(con, "tx_to", code, "failed", 0, note)
+            continue
+        vals = [(code, r[0], float(r[7])) for r in (rows or [])
+                if a.start <= r[0] <= a.end and len(r) > 7 and r[7] not in ("", None)]
+        con.executemany("INSERT OR REPLACE INTO tx_turnover VALUES(?,?,?)", vals)
+        xlog(con, "tx_to", code, "ok" if vals else "empty", len(vals))
+        time.sleep(a.sleep)
+
+
 def sina_json(cli, code):
     r = cli.get(SINA_JSON, params={"symbol": prefix(code), "scale": 240, "ma": "no", "datalen": 1023},
                 headers=UA, timeout=30)
@@ -184,9 +213,64 @@ def cmd_sina(a):
         time.sleep(a.sleep)
 
 
+def cmd_retry(a):
+    """重试 xlog 中 failed/empty 的条目（sina 日线、sina_hfq、tx）；每只最多 a.tries 次指数退避。
+    仍失败/仍为空的保留原状态并在 note 记“retry×N 仍失败/仍为空”，不填值（缺失即缺失）。"""
+    import akshare as ak
+
+    con = connect(a.db)
+    s = requests.Session()
+    todo = con.execute("SELECT task, key, status FROM xlog WHERE status IN ('failed','empty') ORDER BY task, key").fetchall()
+    start, end = a.start.replace("-", ""), a.end.replace("-", "")
+    for task, code, old in todo:
+        pfx = prefix(code)
+        status, rows_n, note = old, 0, ""
+        for att in range(a.tries):
+            try:
+                if task == "tx":
+                    rows = fetch_tx(s, code, a.start, a.end) or []
+                    if rows:
+                        con.executemany(
+                            "INSERT OR REPLACE INTO tx_daily VALUES(?,?,?,?,?,?,?,?)",
+                            [(code, r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]),
+                              float(r[8]) if len(r) > 8 and r[8] not in ("", None) else None) for r in rows])
+                    status, rows_n, note = ("ok" if rows else "empty"), len(rows), "retry"
+                elif task == "sina":
+                    via, df = "klc", None
+                    try:
+                        df = ak.stock_zh_a_daily(pfx, start, end, "")
+                    except Exception as e:  # noqa: BLE001
+                        note = f"klc {type(e).__name__}"
+                    if df is None or len(df) == 0:
+                        via = "json"
+                        js = sina_json(s, code)
+                        rows = [(code, r["day"], float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]),
+                                 float(r["volume"]), None, None, via) for r in js
+                                if start <= r["day"].replace("-", "") <= end]
+                    else:
+                        rows = [(code, str(r.date), r.open, r.high, r.low, r.close, r.volume, r.amount, r.turnover, via)
+                                for r in df.itertuples()]
+                    con.executemany("INSERT OR REPLACE INTO sina_daily VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+                    status, rows_n, note = ("ok" if rows else "empty"), len(rows), f"retry {via}"
+                elif task == "sina_hfq":
+                    f = ak.stock_zh_a_daily(pfx, adjust="hfq-factor")
+                    con.executemany("INSERT OR REPLACE INTO sina_hfq VALUES(?,?,?)",
+                                    [(code, str(r.date), float(r.hfq_factor)) for r in f.itertuples()])
+                    status, rows_n, note = "ok", len(f), "retry"
+                break
+            except Exception as e:  # noqa: BLE001
+                status, note = "failed", f"retry×{att + 1} 仍失败 {type(e).__name__}: {str(e)[:60]}"
+                time.sleep(3 * 2**att)
+        if status == "empty":
+            note = f"retry×{a.tries if note == '' else 1} 仍为空 {note}".strip()
+        xlog(con, task, code, status, rows_n, note)
+        print(task, code, old, "->", status, rows_n, note, flush=True)
+        time.sleep(a.sleep)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("cmd", choices=["tx", "sina", "progress"])
+    p.add_argument("cmd", choices=["tx", "sina", "retry", "tx_turnover", "progress"])
     p.add_argument("--db", type=Path, default=DB)
     p.add_argument("--ft-db", type=Path, default=FT_DB)
     p.add_argument("--start", default="2023-10-01")
@@ -194,13 +278,14 @@ def main(argv=None):
     p.add_argument("--n", type=int, default=500, help="抽样数；0=全市场")
     p.add_argument("--sleep", type=float, default=0.5)
     p.add_argument("--shard", default="0/1", help="i/n：只处理第 i 份（并行但限速）")
+    p.add_argument("--tries", type=int, default=3, help="retry：每只最多重试次数")
     a = p.parse_args(argv)
     if a.cmd == "progress":
         con = connect(a.db)
         for r in con.execute("SELECT task,status,count(*),sum(rows) FROM xlog GROUP BY 1,2"):
             print(r)
         return
-    {"tx": cmd_tx, "sina": cmd_sina}[a.cmd](a)
+    {"tx": cmd_tx, "sina": cmd_sina, "retry": cmd_retry, "tx_turnover": cmd_tx_turnover}[a.cmd](a)
 
 
 if __name__ == "__main__":

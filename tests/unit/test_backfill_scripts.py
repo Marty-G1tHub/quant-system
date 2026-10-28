@@ -93,3 +93,46 @@ def test_tencent_volume_unit_inference() -> None:
     )
     out = mod.tx_to_shares(t)
     assert list(out["tx_volume"]) == [100000.0, 100000.0]
+
+
+def test_daily_validate_requires_two_sources_for_amount_turnover_and_third_source_veto(tmp_path: Path) -> None:
+    mod = _load("backfill_validate")
+    xc = sqlite3.connect(tmp_path / "xc.sqlite")
+    ft = sqlite3.connect(tmp_path / "ft.sqlite")
+    fin = sqlite3.connect(tmp_path / "fin.sqlite")
+    sina = pd.DataFrame(
+        {
+            "symbol": ["000001.SZ", "000002.SZ", "000003.SZ", "000004.SZ"],
+            "trade_date": ["2026-01-05"] * 4,
+            "open": [10.0] * 4, "high": [10.0] * 4, "low": [10.0] * 4, "close": [10.0] * 4,
+            "volume": [100000.0] * 4,
+            # 000002 新浪金额与腾讯差 10%（应置空）；000004 为 JSON 回退无金额
+            "amount": [1000000.0, 1100000.0, 1000000.0, None],
+            "turnover": [0.0123, 0.0200, 0.0123, None],
+            "via": ["klc", "klc", "klc", "json"],
+        }
+    )
+    tx = pd.DataFrame(
+        {
+            "symbol": sina["symbol"], "trade_date": sina["trade_date"],
+            "open": [10.0] * 4, "close": [10.0] * 4, "high": [10.0] * 4, "low": [10.0] * 4,
+            "vol_lots": [1000.0] * 4, "amount_wan": [100.0] * 4,
+        }
+    )
+    sina.to_sql("sina_daily", xc, index=False)
+    tx.to_sql("tx_daily", xc, index=False)
+    pd.DataFrame({"symbol": sina["symbol"], "trade_date": sina["trade_date"],
+                  "turnover_pct": [1.23, 1.23, 1.23, 1.23]}).to_sql("tx_turnover", xc, index=False)
+    # ftshare：000003 成交量与新浪=腾讯矛盾 → conflict_third；000004 金额与腾讯一致 → 取 ft 金额
+    pd.DataFrame({"trade_date": ["2026-01-05"] * 2, "trade_code": ["000003.SZ", "000004.SZ"],
+                  "close": [10.0, 10.0], "volume": [50000.0, 100000.0], "turnover": [1000000.0, 1000400.0],
+                  "turnover_rate": [0.0123, 0.0123]}).to_sql("ft_daily", ft, index=False)
+    res = mod.daily_validate(xc, fin, "2026-01-05", "2026-01-01", ft)
+    out = pd.read_sql("SELECT * FROM bars_checked ORDER BY symbol", fin).set_index("symbol")
+    assert res["conflict_third_ftshare"] == 1
+    assert out.loc["000003.SZ", "verdict"] == "conflict_third"
+    assert out.loc["000001.SZ", "verdict"] == "confirmed"
+    assert out.loc["000001.SZ", "amount"] == 1000000.0 and out.loc["000001.SZ", "turnover"] == 0.0123
+    assert pd.isna(out.loc["000002.SZ", "amount"]) and pd.isna(out.loc["000002.SZ", "turnover"])
+    assert out.loc["000004.SZ", "amount"] == 1000400.0 and out.loc["000004.SZ", "amount_src"] == "tencent=ftshare"
+    assert out.loc["000004.SZ", "turnover"] == 0.0123

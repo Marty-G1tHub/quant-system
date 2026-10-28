@@ -5,7 +5,7 @@
 - 只写 verdict=confirmed 的日线；单源/冲突行不写，只统计；
 - 不覆盖库内既有日线（ON CONFLICT DO NOTHING），重叠部分只比对并记录差异；
 - 指数：库内既有行只在“与三源一致值明显不符”（价格污染/成交量单位）时修复，并把旧值写入 data_quality_events；
-- 复权因子事件写成新 action_type=HFQ_FACTOR，不改动既有 PREV_CLOSE_BASE；仅写 confirmed_ft/confirmed_em/price_consistent_only；
+- 复权因子事件写成新 action_type=HFQ_FACTOR，不改动既有 PREV_CLOSE_BASE；仅写 confirmed_ft/confirmed_em（日期与比例均经第二来源确认）；
 - universe_daily 用项目的 write_historical_universe_days，新来源标签，仅写入库内覆盖稀疏的日期；
 - 默认干跑（不写库）：必须加 --apply 才写，且 --apply 前请先用 backup_db_snapshot.py 备份。
 """
@@ -132,7 +132,7 @@ def step_daily_bars(db: Database, fin: sqlite3.Connection, uni: pd.DataFrame, re
     now = iso_now()
     rows = []
     for r in b.itertuples():
-        rows.append((r.code, r.trade_date, r.open, r.high, r.low, r.close, r.volume, r.amount,
+        rows.append((r.code, r.trade_date, r.open, r.high, r.low, r.close, r.volume, None if pd.isna(r.amount) else r.amount,
                      None if pd.isna(r.turnover) else r.turnover * 100.0, None, 1, "raw",
                      SRC_BARS_KLC if r.via == "klc" else SRC_BARS_JSON, now))
     before = db.fetch_one("SELECT COUNT(*) n FROM daily_bars")["n"]
@@ -183,7 +183,7 @@ def step_index(db: Database, fin: sqlite3.Connection, report: dict) -> None:
 
 
 def step_factors(db: Database, fin: sqlite3.Connection, report: dict) -> None:
-    e = pd.read_sql("SELECT * FROM factor_events WHERE status IN ('confirmed_ft','confirmed_em','price_consistent_only')", fin)
+    e = pd.read_sql("SELECT * FROM factor_events WHERE status IN ('confirmed_ft','confirmed_em')", fin)
     e = e[e["symbol"].map(is_a_share)]
     px = pd.read_sql("SELECT symbol, trade_date, close FROM bars_checked WHERE verdict='confirmed'", fin)
     cal = pd.read_sql("SELECT DISTINCT trade_date FROM bars_checked ORDER BY trade_date", fin)["trade_date"].tolist()
@@ -204,7 +204,7 @@ def step_factors(db: Database, fin: sqlite3.Connection, report: dict) -> None:
     after = db.fetch_one("SELECT COUNT(*) n FROM corporate_action_bases WHERE action_type='HFQ_FACTOR'")["n"]
     allev = pd.read_sql("SELECT status, COUNT(*) n FROM factor_events GROUP BY status", fin)
     report["hfq_factor_events"] = {"inserted": after - before, "by_status_all": dict(zip(allev.status, allev.n, strict=True)),
-                                   "unconfirmed_not_written": int(allev[allev.status == "unconfirmed"].n.sum())}
+                                   "not_written": int(allev[~allev.status.isin(["confirmed_ft", "confirmed_em"])].n.sum())}
 
 
 def step_universe(db: Database, fin: sqlite3.Connection, uni: pd.DataFrame, report: dict) -> None:

@@ -29,6 +29,7 @@ WINDOW_START = "2023-10-01"
 PRICE_TOL = 0.005
 VOL_REL_TOL = 0.01
 VOL_ABS_TOL = 200.0  # 腾讯量以“手”取整，±1 手=100 股，容许 2 手
+TURNOVER_TOL = 0.0051 / 100  # 腾讯换手率为 % 两位小数（四舍五入 ±0.005%），比较用小数口径
 
 
 def code6(sym: str) -> str:
@@ -62,10 +63,15 @@ def tx_to_shares(t: pd.DataFrame) -> pd.DataFrame:
     return t
 
 
-def daily_validate(xc, fin, end_date: str, window_start: str) -> dict:
+def daily_validate(xc, fin, end_date: str, window_start: str, ft=None) -> dict:
     s = pd.read_sql("SELECT * FROM sina_daily WHERE trade_date>=? AND trade_date<=?", xc, params=(window_start, end_date))
     t = pd.read_sql("SELECT * FROM tx_daily WHERE trade_date>=? AND trade_date<=?", xc, params=(window_start, end_date))
     t = tx_to_shares(t)
+    try:
+        to = pd.read_sql("SELECT symbol, trade_date, turnover_pct tx_turnover_pct FROM tx_turnover", xc)
+        t = t.merge(to, on=["symbol", "trade_date"], how="left")
+    except Exception:  # noqa: BLE001  表不存在 → 换手率全部缺失
+        pass
     m = s.merge(t, on=["symbol", "trade_date"], how="outer", suffixes=("_s", "_t"), indicator=True)
     both = m["_merge"] == "both"
     ok_px = pd.Series(True, index=m.index)
@@ -76,10 +82,37 @@ def daily_validate(xc, fin, end_date: str, window_start: str) -> dict:
     m["verdict"] = np.where(~both, np.where(m["_merge"] == "left_only", "single_sina", "single_tencent"),
                             np.where(ok_px & ok_vol, "confirmed", "conflict"))
     m["why"] = np.where(m["verdict"] == "conflict", np.where(~ok_px, "OHLC不一致", "成交量不一致"), "")
-    # 成交额：klc 为元精确值；JSON 回退无成交额，用腾讯（万元取整）
-    amt = np.where(m["amount"].notna(), m["amount"], m["tx_amount"])
-    m["final_amount"] = amt
-    m["amount_src"] = np.where(m["amount"].notna(), "sina", "tencent_wan")
+    # 第三源（ftshare 快照日）反证：新浪=腾讯但 ftshare 收盘/成交量不一致 → 排除（宁缺毋滥）
+    if ft is not None:
+        f = pd.read_sql("SELECT trade_code symbol, trade_date, close close_ft, volume volume_ft, turnover amount_ft, "
+                        "turnover_rate turnover_ft FROM ft_daily", ft)
+        m = m.merge(f, on=["symbol", "trade_date"], how="left")
+    else:
+        m = m.assign(close_ft=np.nan, volume_ft=np.nan, amount_ft=np.nan, turnover_ft=np.nan)
+    both = m["_merge"] == "both"
+    has_ft = m["close_ft"].notna()
+    ft_bad = has_ft & (((m["close_s"] - m["close_ft"]).abs() > PRICE_TOL)
+                       | ((m["volume"] - m["volume_ft"]).abs() > np.maximum(VOL_ABS_TOL, VOL_REL_TOL * m["volume"].abs())))
+    third_conflict = (m["verdict"] == "confirmed") & ft_bad
+    m.loc[third_conflict, "verdict"] = "conflict_third"
+    m.loc[third_conflict, "why"] = "新浪=腾讯但ftshare不一致"
+    # 成交额：只写两源一致的值。klc 有精确成交额（元）→ 与腾讯（万元取整）一致才保留；
+    # JSON 回退无成交额 → 仅当腾讯与 ftshare 一致时取 ftshare（元）；其余置空（缺失），不单源写入。
+    amt_tol = np.maximum(5000.0, 0.002 * m["amount"].abs())
+    s_ok = m["amount"].notna() & m["tx_amount"].notna() & ((m["amount"] - m["tx_amount"]).abs() <= amt_tol)
+    f_ok = m["amount"].isna() & m["amount_ft"].notna() & m["tx_amount"].notna() & (
+        (m["amount_ft"] - m["tx_amount"]).abs() <= np.maximum(5000.0, 0.002 * m["amount_ft"].abs()))
+    m["final_amount"] = np.where(s_ok, m["amount"], np.where(f_ok, m["amount_ft"], np.nan))
+    m["amount_src"] = np.where(s_ok, "sina=tencent", np.where(f_ok, "tencent=ftshare",
+                               np.where(m["amount"].notna(), "missing_amount_conflict", "missing_single_source")))
+    # 换手率（小数）：新浪 klc 与腾讯（%，两位小数）一致才保留；JSON 行用腾讯与 ftshare 一致时的 ftshare 值；否则置空
+    if "tx_turnover_pct" not in m.columns:
+        m["tx_turnover_pct"] = np.nan
+    tq = m["tx_turnover_pct"] / 100.0
+    to_s = m["turnover"].notna() & tq.notna() & ((m["turnover"] - tq).abs() <= TURNOVER_TOL)
+    to_f = ~to_s & m["turnover"].isna() & m["turnover_ft"].notna() & tq.notna() & ((m["turnover_ft"] - tq).abs() <= TURNOVER_TOL)
+    m["final_turnover"] = np.where(to_s, m["turnover"], np.where(to_f, m["turnover_ft"], np.nan))
+    m["turnover_src"] = np.where(to_s, "sina=tencent", np.where(to_f, "tencent=ftshare", "missing"))
     conf = m[m["verdict"] == "confirmed"]
     # 成交额次级比对（两源都有时）
     cmp = conf[conf["amount"].notna()]
@@ -95,10 +128,15 @@ def daily_validate(xc, fin, end_date: str, window_start: str) -> dict:
         "amount_mismatch_in_confirmed": int(amt_bad),
         "amount_compared": int(len(cmp)),
         "json_fallback_rows_confirmed": int((conf["via"] == "json").sum()),
+        "conflict_third_ftshare": int(third_conflict.sum()),
+        "ft_overlap_rows_checked": int((has_ft & both).sum()),
+        "confirmed_amount_src": {k: int(v) for k, v in conf["amount_src"].value_counts().items()},
+        "confirmed_turnover_src": {k: int(v) for k, v in conf["turnover_src"].value_counts().items()},
     }
     keep = m[["symbol", "trade_date", "open_s", "high_s", "low_s", "close_s", "volume", "final_amount",
-              "turnover", "via", "amount_src", "verdict", "why"]].rename(
-        columns={"open_s": "open", "high_s": "high", "low_s": "low", "close_s": "close", "final_amount": "amount"})
+              "final_turnover", "via", "amount_src", "turnover_src", "verdict", "why"]].rename(
+        columns={"open_s": "open", "high_s": "high", "low_s": "low", "close_s": "close", "final_amount": "amount",
+                 "final_turnover": "turnover"})
     keep.to_sql("bars_checked", fin, if_exists="replace", index=False)
     return res
 
@@ -157,6 +195,20 @@ def suspension_validate(xc, fin, end_date: str, window_start: str) -> dict:
         {r[0] for r in xc.execute("SELECT key FROM xlog WHERE task='tx' AND status IN ('ok','empty')")}
     s = s[s.symbol.isin(ok_syms)]
     t = t[t.symbol.isin(ok_syms)]
+    # 新浪 klc 偶有停牌日 0 成交量的占位行（腾讯无该日）→ 视为无成交，不算“有 K 线”
+    zero = pd.read_sql("SELECT symbol, trade_date FROM sina_daily WHERE volume=0 AND trade_date BETWEEN ? AND ?", xc,
+                       params=(window_start, end_date))
+    zero_set = set(zip(zero.symbol, zero.trade_date, strict=True))
+    if zero_set:
+        s = s[[(a_, b_) not in zero_set for a_, b_ in zip(s.symbol, s.trade_date, strict=True)]]
+    # 东财停牌事件（先算，用于退市前尾段停牌的三方确认）
+    tfp = pd.read_sql("SELECT code, start_date, end_date, period FROM em_tfp", xc)
+    ev = set()
+    caldays = np.array(cal)
+    for r in tfp.itertuples():
+        e = r.end_date if isinstance(r.end_date, str) and r.end_date else cal[-1]
+        for d in caldays[(caldays >= r.start_date) & (caldays <= e)]:
+            ev.add((r.code, str(d)))
     sset = s.groupby("symbol")["trade_date"].apply(set).to_dict()
     tset = t.groupby("symbol")["trade_date"].apply(set).to_dict()
     info = _symbol_info(xc)
@@ -178,7 +230,12 @@ def suspension_validate(xc, fin, end_date: str, window_start: str) -> dict:
         last = max(present)
         active = bool(info["active"].get(sym, False)) if sym in info.index else False
         end = cal[-1] if active else last
+        dl = info["delist_date"].get(sym) if sym in info.index else None
         for d in cal:
+            if not active and isinstance(dl, str) and last < d < dl and (code6(sym), d) in ev:
+                # 已退市股：最后一根 K 线之后、终止上市日之前，两源均无 K 线且东财停牌事件覆盖 → 停牌（三方一致）
+                rows.append((sym, d, 1, "both_absent+em_tfp_pre_delist"))
+                continue
             if d < start or d > end:
                 continue
             if d in a and d in b:
@@ -191,13 +248,6 @@ def suspension_validate(xc, fin, end_date: str, window_start: str) -> dict:
     df.to_sql("susp_inferred", fin, if_exists="replace", index=False)
     pd.DataFrame(unk, columns=["symbol", "trade_date", "basis"]).to_sql("susp_unknown", fin, if_exists="replace", index=False)
     # 与东财停牌事件比对
-    tfp = pd.read_sql("SELECT code, start_date, end_date, period FROM em_tfp", xc)
-    ev = set()
-    caldays = np.array(cal)
-    for r in tfp.itertuples():
-        e = r.end_date if isinstance(r.end_date, str) and r.end_date else cal[-1]
-        for d in caldays[(caldays >= r.start_date) & (caldays <= e)]:
-            ev.add((r.code, str(d)))
     inferred = {(code6(a), b) for a, b in zip(df.symbol, df.trade_date, strict=True)}
     hit = len(inferred & ev)
     # EM 事件日里，该股票在我们覆盖范围内且有 K 线（部分时段停牌或日内停牌）
@@ -213,6 +263,8 @@ def suspension_validate(xc, fin, end_date: str, window_start: str) -> dict:
         "inferred_coverage_by_em_rate": hit / max(1, len(inferred)),
         "em_event_days_absent_in_both_sources_rate": ev_absent / max(1, len(in_scope_ev)),
         "note": "东财事件仅为部分覆盖(含短停/盘中停牌)；用于校验精度而非完整性",
+        "sina_zero_volume_rows_treated_absent": len(zero_set),
+        "pre_delist_em_confirmed_days": int((df["basis"] == "both_absent+em_tfp_pre_delist").sum()),
     }
     # 与库内 BaoStock tradestatus（universe_daily.is_suspended）比对：重叠窗口内的混淆矩阵
     db = sqlite3.connect(f"file:{MAIN_DB}?mode=ro", uri=True)
@@ -228,6 +280,11 @@ def suspension_validate(xc, fin, end_date: str, window_start: str) -> dict:
         res["both_suspended"] = int(((dd.is_suspended == 1) & dd.mine).sum())
         res["only_baostock_suspended"] = int(((dd.is_suspended == 1) & ~dd.mine).sum())
         res["only_mine_suspended"] = int(((dd.is_suspended == 0) & dd.mine).sum())
+        ob = dd[(dd.is_suspended == 1) & ~dd.mine]
+        unk_set = {(code6(a_), b_) for a_, b_, _ in unk}
+        res["only_baostock_examples"] = [
+            {"code": c_, "trade_date": t_, "one_source_only": (c_, t_) in unk_set, "em_tfp": (c_, t_) in ev}
+            for c_, t_ in zip(ob.code, ob.trade_date, strict=True)][:60]
     return res
 
 
@@ -381,9 +438,15 @@ def factor_validate(xc, fin, ft, end_date: str, window_start: str) -> dict:
     em = pd.read_sql("SELECT code, ex_date FROM em_fhps WHERE ex_date IS NOT NULL AND progress LIKE '%实施%'", xc)
     emset = {(r.code, r.ex_date) for r in em.itertuples()}
     e["em_match"] = [(code6(a), b) in emset for a, b in zip(e.symbol, e.effective_date, strict=True)]
-    e["ft_match"] = False
-    okpairs = {(a, b) for a, b in zip(both.symbol, both.effective_date, strict=True)}
+    okpairs = {(a, b) for a, b in zip(both[ratio_ok].symbol, both[ratio_ok].effective_date, strict=True)}
+    badpairs = {(a, b) for a, b in zip(both[~ratio_ok].symbol, both[~ratio_ok].effective_date, strict=True)}
     e["ft_match"] = [(a, b) in okpairs for a, b in zip(e.symbol, e.effective_date, strict=True)]
+    e["ft_ratio_conflict"] = [(a, b) in badpairs for a, b in zip(e.symbol, e.effective_date, strict=True)]
+    # 东财比例复核：理论因子 = 前收 / ((前收 - 每股派息) / (1 + 每股送转))，与新浪事件比值一致（容许除权参考价 0.01 元取整）
+    emq = pd.read_sql("SELECT code, ex_date, cash_per10, bonus_total FROM em_fhps WHERE ex_date IS NOT NULL "
+                      "AND progress LIKE '%实施%'", xc)
+    emq = emq.groupby(["code", "ex_date"]).agg(cash=("cash_per10", lambda x: x.fillna(0).sum()),
+                                                bonus=("bonus_total", lambda x: x.fillna(0).sum())).to_dict("index")
     # 价格一致性：复权后单日涨跌幅应在涨跌停范围内（用已确认的新浪日线收盘）
     px = pd.read_sql("SELECT symbol, trade_date, close FROM bars_checked WHERE verdict='confirmed'", fin)
     pxm = px.set_index(["symbol", "trade_date"])["close"]
@@ -403,8 +466,28 @@ def factor_validate(xc, fin, ft, end_date: str, window_start: str) -> dict:
         cons.append(bool(abs(ar) <= 0.31))  # 北交所/科创/创业板上限 30%/20%，取宽松 31% 仅排除明显错误
     e["adj_return"] = adjret
     e["price_consistent"] = cons
-    e["status"] = np.where(e.ft_match, "confirmed_ft", np.where(e.em_match, "confirmed_em",
-                           np.where(e.price_consistent.fillna(False).astype(bool), "price_consistent_only", "unconfirmed")))
+    theo, em_ok = [], []
+    for r in e.itertuples():
+        q = emq.get((code6(r.symbol), r.effective_date))
+        pd_ = prevd.get(r.effective_date)
+        c0 = pxm.get((r.symbol, pd_)) if pd_ else None
+        if q is None or c0 is None or c0 <= 0:
+            theo.append(None)
+            em_ok.append(False)
+            continue
+        ref = (c0 - q["cash"] / 10.0) / (1.0 + q["bonus"] / 10.0)
+        th = c0 / ref if ref > 0 else None
+        theo.append(th)
+        em_ok.append(bool(th is not None and abs(r.event_ratio / th - 1) <= max(1e-3, 0.0051 / ref)))
+    e["em_theo_ratio"] = theo
+    e["em_ratio_match"] = em_ok
+    # 仅“日期+比例”均有第二来源确认的事件才可写库：ft 比例一致 → confirmed_ft；东财除权日且比例一致 → confirmed_em；
+    # ft 比例冲突 → conflict_ft；其余（含仅价格合理）均不写。
+    e["status"] = np.where(e.ft_match, "confirmed_ft", np.where(e.ft_ratio_conflict, "conflict_ft",
+                           np.where(e.em_match & e.em_ratio_match, "confirmed_em",
+                                    np.where(e.em_match, "em_date_only_ratio_mismatch",
+                                             np.where(e.price_consistent.fillna(False).astype(bool),
+                                                      "price_consistent_only", "unconfirmed")))))
     e.to_sql("factor_events", fin, if_exists="replace", index=False)
     return {
         "sina_hfq_symbols": int(h.symbol.nunique()),
@@ -489,7 +572,7 @@ def main(argv=None) -> int:
     res: dict = {}
     stages = ["daily", "third", "susp", "st", "factor", "index"] if a.stage == "all" else [a.stage]
     fn = {
-        "daily": lambda: daily_validate(xc, fin, a.end, WINDOW_START),
+        "daily": lambda: daily_validate(xc, fin, a.end, WINDOW_START, ft),
         "third": lambda: third_source_compare(fin, ft),
         "susp": lambda: suspension_validate(xc, fin, a.end, WINDOW_START),
         "st": lambda: st_validate(xc, fin, ft, a.end, WINDOW_START),
