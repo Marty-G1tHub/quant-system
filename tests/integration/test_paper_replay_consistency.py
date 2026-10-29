@@ -56,11 +56,33 @@ def point(day: int, hour: int, minute: int, price: float = 10.0) -> MarketDataPo
     )
 
 
+def _seed_non_st_basic(database: Database, *symbols: str) -> None:
+    """ST 硬规则下买入需要明确的非 ST 状态：给测试用股票写入 stock_basic（is_st=0）。"""
+
+    for symbol in symbols:
+        database.execute(
+            "INSERT OR IGNORE INTO stock_basic(symbol,name,exchange,list_date,security_type,"
+            "status,is_st,data_source,fetched_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                symbol,
+                f"测试{symbol}",
+                "SH" if symbol.startswith("6") else "SZ",
+                "2010-01-01",
+                "stock",
+                "active",
+                0,
+                "test",
+                "2026-01-01T00:00:00+08:00",
+            ),
+        )
+
+
 def test_paper_and_replay_same_events_have_identical_cash_and_fills(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     database = Database(tmp_path / "paper.db")
     database.initialize(Path(__file__).parents[2] / "migrations")
+    _seed_non_st_basic(database, "600000")
     paper = PaperBroker(database, CONFIG.copy(), 1_000_000)
     replay = ReplayBroker(
         1_000_000,

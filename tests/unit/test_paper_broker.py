@@ -21,9 +21,33 @@ CONFIG = {
 }
 
 
+def _seed_non_st_basic(database: Database, *symbols: str) -> None:
+    """ST 硬规则下买入需要明确的非 ST 状态：给测试用股票写入 stock_basic（is_st=0）。"""
+
+    for symbol in symbols:
+        database.execute(
+            "INSERT OR IGNORE INTO stock_basic(symbol,name,exchange,list_date,security_type,"
+            "status,is_st,data_source,fetched_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                symbol,
+                f"测试{symbol}",
+                "SH" if symbol.startswith("6") else "SZ",
+                "2010-01-01",
+                "stock",
+                "active",
+                0,
+                "test",
+                "2026-01-01T00:00:00+08:00",
+            ),
+        )
+
+
 def broker(tmp_path: Path) -> PaperBroker:
     database = Database(tmp_path / "test.db")
     database.initialize(Path(__file__).parents[2] / "migrations")
+    _seed_non_st_basic(
+        database, "000001", "600000", "600001", "600010", "600011", "600012", "600013", "600099"
+    )
     value = PaperBroker(database, CONFIG, 100_000)
     value.connect()
     return value

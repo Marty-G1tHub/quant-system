@@ -1033,8 +1033,7 @@ def _completed_daily_cutoff(
     if signal_time.date() == quote_date and signal_time.time() >= time(15, 0):
         return quote_date
     row = context.database.fetch_one(
-        "SELECT MAX(trade_date) AS trade_date FROM trade_calendar "
-        "WHERE is_open=1 AND trade_date<?",
+        "SELECT MAX(trade_date) AS trade_date FROM trade_calendar WHERE is_open=1 AND trade_date<?",
         (quote_date.isoformat(),),
     )
     if not row or not row.get("trade_date"):
@@ -1381,7 +1380,9 @@ def generate_signals(
         else pd.DataFrame(columns=["symbol"])
     )
     selected_snapshots = (
-        snapshots[snapshots["symbol"].isin(symbols)].copy() if symbols else snapshots.iloc[0:0].copy()
+        snapshots[snapshots["symbol"].isin(symbols)].copy()
+        if symbols
+        else snapshots.iloc[0:0].copy()
     )
     if symbols:
         basic_count = context.database.fetch_one(
@@ -2282,7 +2283,7 @@ def backtest(
         parameters.append(end.isoformat())
     bars = pd.DataFrame(
         context.database.fetch_all(
-            f"SELECT * FROM daily_bars WHERE {' AND '.join(where)} " "ORDER BY symbol,trade_date",
+            f"SELECT * FROM daily_bars WHERE {' AND '.join(where)} ORDER BY symbol,trade_date",
             tuple(parameters),
         )
     )
@@ -2349,6 +2350,26 @@ def backtest(
             "Asia/Shanghai",
         ),
     )
+    pit_kwargs: dict[str, Any] = {}
+    if effective_mode == BacktestMode.DAILY_PROXY:
+        # 时点股票池：按当日 universe_daily 选股（含退市股），状态未知排除并计数
+        universe_where = ["1=1"]
+        universe_params: list[Any] = []
+        if warmup_start:
+            universe_where.append("trade_date>=?")
+            universe_params.append(warmup_start.isoformat())
+        if end:
+            universe_where.append("trade_date<=?")
+            universe_params.append(end.isoformat())
+        universe_frame = pd.DataFrame(
+            context.database.fetch_all(
+                "SELECT id,trade_date,symbol,is_listed,is_st,is_suspended,st_known,halt_known,"
+                f"delist_date,fetched_at FROM universe_daily WHERE {' AND '.join(universe_where)}",
+                tuple(universe_params),
+            )
+        )
+        if not universe_frame.empty:
+            pit_kwargs["universe"] = universe_frame
     try:
         metrics = run_backtest_mode(
             effective_mode,
@@ -2362,6 +2383,7 @@ def backtest(
             risk_config=context.settings.risk,
             broker_config=context.settings.broker["paper"],
             analysis_start=start,
+            **pit_kwargs,
         )
         observed_dates = pd.to_datetime(bars["trade_date"], errors="coerce").dt.date
         result = {

@@ -137,6 +137,8 @@ class StrategySettings(BaseModel):
     max_candidates: Annotated[int, Field(gt=0)]
     minimum_score: Annotated[float, Field(ge=0, le=100)]
     exclude_bse: bool
+    # ST 硬规则：ST/*ST/退市整理/状态未知 一律不买（默认 true）
+    exclude_st: bool = True
     minimum_listing_days: Annotated[int, Field(ge=0)]
     backtest_warmup_trading_days: Annotated[int, Field(ge=20, le=500)] = 120
     minimum_amount: Annotated[float, Field(ge=0)]
@@ -166,6 +168,7 @@ class RiskSettings(BaseModel):
     minimum_available_cash: Annotated[float, Field(ge=0)]
     data_max_age_seconds: Annotated[int, Field(gt=0)]
     reconcile_mismatch_halt: bool
+    exclude_st: bool = True
 
     @model_validator(mode="after")
     def validate_win_rate_window(self) -> RiskSettings:
@@ -184,6 +187,7 @@ class PaperSettings(BaseModel):
     partial_fill_ratio: Annotated[float, Field(ge=0, le=1)]
     reject_buy_at_limit: bool
     reject_sell_at_limit: bool
+    exclude_st: bool = True
 
 
 class LiveAdapterSettings(BaseModel):

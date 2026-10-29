@@ -8,6 +8,7 @@ from quant_system.broker.base import Broker, OrderRequest
 from quant_system.clock import iso_now, now, today
 from quant_system.constants import LOT_SIZE, OrderStatus, Side
 from quant_system.database import Database
+from quant_system.strategy.st_rule import lookup_st_status
 
 
 class PaperBroker(Broker):
@@ -463,6 +464,22 @@ class PaperBroker(Broker):
         if request.suspended:
             return OrderStatus.REJECTED, "停牌无法成交"
         if request.side == Side.BUY:
+            if bool(self.config.get("exclude_st", True)):
+                st_status, st_basis = lookup_st_status(
+                    lambda sql, params: connection.execute(sql, params).fetchone(),
+                    request.symbol,
+                    today(),
+                )
+                if st_status == "ST":
+                    return (
+                        OrderStatus.REJECTED,
+                        f"ST_BLOCKED:ST/*ST/退市整理股票禁止买入（{st_basis}）",
+                    )
+                if st_status != "NOT_ST":
+                    return (
+                        OrderStatus.REJECTED,
+                        f"ST_STATUS_UNKNOWN:ST 状态未知按 ST 处理（{st_basis}）",
+                    )
             if (
                 request.limit_up
                 and request.limit_price >= request.limit_up

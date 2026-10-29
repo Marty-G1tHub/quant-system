@@ -10,6 +10,7 @@ from quant_system.clock import iso_now, now, today
 from quant_system.constants import LOT_SIZE, MarketRegime, Side
 from quant_system.database import Database
 from quant_system.risk.kill_switch import read_kill_switches
+from quant_system.strategy.st_rule import lookup_st_status
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,10 @@ class RiskEngine:
             )
             if quote and quote["price"]:
                 resolved_quote_price = float(quote["price"])
+        st_status: str | None = None
+        st_basis = ""
+        if side == Side.BUY and bool(self.config.get("exclude_st", True)):
+            st_status, st_basis = lookup_st_status(self.database.fetch_one, symbol, trade_day)
         decision = self.evaluate_constraints(
             self.config,
             side,
@@ -111,6 +116,8 @@ class RiskEngine:
             opening_equity=float(opening["equity"]) if opening else None,
             peak_equity=float(peak["equity"]) if peak and peak["equity"] is not None else None,
             quote_price=resolved_quote_price,
+            st_status=st_status,
+            st_basis=st_basis,
         )
         self.database.execute(
             "INSERT INTO risk_events(event_time,trade_date,severity,rule_name,symbol,order_id,allowed,details_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -150,6 +157,8 @@ class RiskEngine:
         opening_equity: float | None = None,
         peak_equity: float | None = None,
         quote_price: float | None = None,
+        st_status: str | None = None,
+        st_basis: str = "",
     ) -> RiskDecision:
         """Evaluate deterministic order gates without database side effects.
 
@@ -160,6 +169,17 @@ class RiskEngine:
         reasons: list[str] = []
         if side == Side.BUY and kill_switch:
             reasons.append("KILL_SWITCH 存在")
+        # ST 硬规则：只拦买入；已有持仓变 ST 后允许卖出。st_status=None 表示调用方未提供（
+        # 历史回测在选股阶段已按 PIT 状态过滤），此处不重复判断。
+        if side == Side.BUY and st_status is not None and bool(config.get("exclude_st", True)):
+            if st_status == "ST":
+                reasons.append(
+                    f"ST_BLOCKED:ST/*ST/退市整理股票禁止买入（依据 {st_basis or '调用方'}）"
+                )
+            elif st_status != "NOT_ST":
+                reasons.append(
+                    f"ST_STATUS_UNKNOWN:ST 状态未知按 ST 处理，禁止买入（依据 {st_basis or '调用方'}）"
+                )
         if side == Side.BUY and regime in {MarketRegime.RISK_OFF, MarketRegime.HALT}:
             reasons.append(f"市场状态 {regime.value} 禁止新开仓")
         # 卖出允许“清仓零股”：A 股规则下不足 100 股的零股必须一次性卖出，

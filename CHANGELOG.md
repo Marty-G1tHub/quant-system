@@ -11,6 +11,9 @@
 - **订单状态机**：已报/已确认/撤单中可进入 RECONCILIATION_ERROR，补 ACKNOWLEDGED→CANCELLED，新增状态表不变量测试。
 - **工程**：`FileLock` 的 Windows ctypes 改为惰性导入，Linux 下可直接跑测试；network 测试默认跳过（`--run-network` / `QUANT_RUN_NETWORK=1` 启用）；新增 ubuntu+windows CI；忽略 `.pytest_quant_test/`、`data/research_ws/`。
 - **数据补全（详见 reports/audit/v0.4.0-dev/DATA_BACKFILL_2026-10.md）**：新浪+腾讯两源交叉、ftshare/库内既有行第三源反证，只写两源一致数据。daily_bars 62,487→3,999,965（5,683 只，2023-10-09~2026-10-27）、index_bars +3,943（修 6 行污染/手口径）、HFQ 因子 +14,085、universe_daily +3,643,111、stock_basic +374、trade_calendar +196；成交额/换手率两源不一致置空，状态未知标 unknown。写前备份 sha256 校验；新增 scripts/backfill_* 与 backfill_post_checks.py。
+- **ST 硬规则（Marty 2026-10-29）**：`exclude_st` 默认 true（strategy/risk/paper 三处）。ST、*ST、名称含"退"、退市整理期都算 ST，**状态未知也按 ST 处理**。在策略选股、RiskEngine 下单前（查 universe_daily 时点行→stock_basic）、PaperBroker 下单校验、回测信号日与 D+1 成交日各拦一次，只拦买入；持仓变 ST 后可以卖、不能加仓。新增 `strategy/st_rule.py`。
+- **回测接入时点股票池（PIT）**：DAILY_PROXY 回测从 universe_daily 读取当日在市、停牌、ST 状态，包括已退市股票。行缺失、ST 未知、停牌状态未知都排除并计数；整日缺池时不选股（fail-closed）。`point_in_time_universe` 和 `survivorship_bias` 改为按真实覆盖率计算，并输出 `pit_*` 计数。不传 universe 时仍如实标 false/true。新增 `backtest/pit_universe.py`。
+- 测试（ST+PIT）：311 passed / 2 skipped；ruff 通过。
 - 测试（补数后）：284 passed / 2 skipped；ruff 通过；doctor exit 0；DAILY_PROXY 回测 exit 0。
 - 测试：Linux 下 279 passed / 2 skipped（改进前 Linux 无法收集运行）；ruff check 通过。
 

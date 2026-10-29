@@ -8,6 +8,8 @@ paper:
   partial_fill_ratio: 1.0
   reject_buy_at_limit: true
   reject_sell_at_limit: true
+  # ST 硬规则：Paper 撮合前再拒一次 ST / 状态未知的买单（卖单放行）
+  exclude_st: true
 live:
   enabled: false
   adapter_module: ""

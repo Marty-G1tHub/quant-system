@@ -9,6 +9,7 @@ import pandas as pd
 
 from quant_system.clock import today
 from quant_system.constants import MarketRegime
+from quant_system.strategy.st_rule import classify_row, entry_block_reason
 from quant_system.strategy.trading_rules import limit_prices, price_limit_rule
 
 
@@ -78,11 +79,11 @@ class TailLimitStrategy:
         if (
             not symbol
             or symbol in blacklist
-            or "ST" in name.upper()
-            or "退" in name
-            or bool(row.get("is_st") or False)
             or str(row.get("status") or "active").lower() != "active"
         ):
+            return None
+        # ST 硬规则：ST / *ST / 退市整理 / 状态未知一律不进入候选（exclude_st 默认 true）。
+        if entry_block_reason(classify_row(row), bool(self.config.get("exclude_st", True))):
             return None
         listing_days = row.get("listing_trading_days")
         if listing_days is None or pd.isna(listing_days):

@@ -15,3 +15,5 @@ minimum_order_value: 2000.0
 minimum_available_cash: 10000.0
 data_max_age_seconds: 180
 reconcile_mismatch_halt: true
+# ST 硬规则：下单前风控拒绝 ST / 状态未知的买单；卖单不受限
+exclude_st: true

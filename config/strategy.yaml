@@ -4,6 +4,8 @@ daily_proxy: false
 max_candidates: 3
 minimum_score: 60.0
 exclude_bse: true
+# ST 硬规则（Marty 2026-10-29）：ST、*ST、退市整理期、ST 状态未知 一律不碰不买；已有持仓变 ST 可卖不可加
+exclude_st: true
 minimum_listing_days: 60
 backtest_warmup_trading_days: 120
 minimum_amount: 100000000.0

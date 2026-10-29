@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from quant_system.backtest.pit_universe import PitUniverse
 from quant_system.backtest.stats import (
     probabilistic_sharpe_ratio,
     sample_size_warnings,
@@ -30,6 +31,7 @@ from quant_system.strategy.position_allocator import (
     AllocationMode,
     PositionAllocator,
 )
+from quant_system.strategy.st_rule import classify_row
 from quant_system.strategy.tail_limit import Candidate, TailLimitStrategy
 from quant_system.strategy.trading_rules import PriceLimitRule, limit_prices, price_limit_rule
 
@@ -109,6 +111,7 @@ def run_daily_proxy_backtest(
     risk_config: dict[str, Any] | None = None,
     broker_config: dict[str, Any] | None = None,
     analysis_start: date | None = None,
+    universe: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Run a T+1, event-driven portfolio simulation over daily proxy data.
 
@@ -116,6 +119,10 @@ def run_daily_proxy_backtest(
     order is attempted at the next trading day's open, and T+1 means the earliest
     exit is the following trading day's open. This deliberately changes the timing
     from the live 14:25 strategy so no same-bar close is used before it is known.
+
+    ``universe``（universe_daily 行）给出时启用时点股票池：每个信号日只用当日上市、
+    非停牌、状态已知的股票选股；状态未知排除并计数。``exclude_st``（默认 true）时
+    ST/*ST/退市整理/ST 未知不买，已有持仓变 ST 仍可卖出。
     """
 
     if initial_cash <= 0:
@@ -126,6 +133,8 @@ def run_daily_proxy_backtest(
     broker_settings = {**DEFAULT_BROKER, **(broker_config or {})}
     features = _prepare_features(bars, strategy_settings.get("trading_rules"))
     strategy = TailLimitStrategy(strategy_settings)
+    exclude_st = bool(strategy_settings.get("exclude_st", True))
+    pit = PitUniverse.from_frame(universe) if universe is not None else None
     trade_dates = sorted(features["trade_date"].unique())
     if analysis_start is not None:
         trade_dates = [value for value in trade_dates if value >= analysis_start]
@@ -335,6 +344,12 @@ def run_daily_proxy_backtest(
                 quantity -= LOT_SIZE
             event_time = _event_time(trade_date, 9, 30)
             client_id = f"backtest:{pending.signal_date}:{candidate.symbol}:BUY"
+            # 下单前 ST 复核：信号日后一夜变 ST（或成交日状态未知）也不能买
+            buy_st_status = (
+                pit.st_status(trade_date, candidate.symbol, row.get("name"))
+                if pit is not None
+                else classify_row(row)
+            )
             decision = RiskEngine.evaluate_constraints(
                 risk_settings,
                 Side.BUY,
@@ -360,6 +375,8 @@ def run_daily_proxy_backtest(
                     opening_equity,
                     *(float(row["equity"]) for row in equity_records),
                 ),
+                st_status=buy_st_status if exclude_st else None,
+                st_basis="pit_universe" if pit is not None else "input_bars",
             )
             if not decision.allowed:
                 risk_rejections.append(
@@ -396,10 +413,13 @@ def run_daily_proxy_backtest(
             consecutive_losses,
             risk_settings,
         )
-        snapshots = _snapshots(day, trade_date)
+        signal_day = (
+            pit.filter_day(trade_date, day, exclude_st=exclude_st) if pit is not None else day
+        )
+        snapshots = _snapshots(signal_day, trade_date)
         candidates = strategy.select(
             snapshots,
-            day,
+            signal_day,
             regime,
             as_of_date=trade_date,
         )
@@ -515,6 +535,8 @@ def run_daily_proxy_backtest(
         unfilled,
         risk_rejections,
         capacity_events,
+        pit_metrics=(pit.metrics(set(features["symbol"].astype(str))) if pit is not None else None),
+        exclude_st=exclude_st,
     )
 
 
@@ -740,6 +762,8 @@ def _write_outputs(
     unfilled: list[dict[str, Any]],
     risk_rejections: list[dict[str, Any]],
     capacity_events: list[dict[str, Any]] | None = None,
+    pit_metrics: dict[str, Any] | None = None,
+    exclude_st: bool = True,
 ) -> dict[str, Any]:
     capacity_events = capacity_events or []
     equity = pd.DataFrame(equity_records)
@@ -827,18 +851,36 @@ def _write_outputs(
         "lookahead_free": True,
         "temporal_integrity_scope": "信号、入场、退出和组合估值时序",
         "entry_uses_next_open_only": True,
-        "point_in_time_universe": False,
-        "survivorship_bias": True,
+        "point_in_time_universe": bool(pit_metrics and pit_metrics["point_in_time_universe"]),
+        "survivorship_bias": (
+            bool(pit_metrics["survivorship_bias"]) if pit_metrics is not None else True
+        ),
+        "exclude_st": exclude_st,
+        "st_rule": (
+            "ST/*ST/退市整理/ST 状态未知 不买；持仓变 ST 可卖不可加"
+            if exclude_st
+            else "未启用 ST 排除"
+        ),
         "future_adjustment_factor_used": False,
         "signal_timing": "D日收盘后",
         "entry_timing": "D+1交易日开盘",
         "earliest_exit_timing": "D+2交易日开盘",
-        "data_quality": "仅使用输入 daily_bars；未重建历史成分股时存在幸存者偏差",
+        "data_quality": (
+            "按 universe_daily 时点股票池选股（含退市股，状态未知排除并计数）"
+            if pit_metrics is not None and pit_metrics["point_in_time_universe"]
+            else (
+                "提供了 universe 但存在缺失交易日（这些日不选股）"
+                if pit_metrics is not None
+                else "仅使用输入 daily_bars；未重建历史成分股时存在幸存者偏差"
+            )
+        ),
         "limitations": (
             "无穿越日线代理不复现 14:25 尾盘买入：D 日收盘后产生信号，D+1 开盘买入，"
             "最早 D+2 开盘卖出；无法还原盘中路径、封单队列、部分成交和真实竞价价格"
         ),
     }
+    if pit_metrics is not None:
+        metrics.update({key: value for key, value in pit_metrics.items() if key not in metrics})
     trade_frame.to_csv(output_dir / "trades.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(unfilled, columns=["trade_date", "symbol", "side", "reason"]).to_csv(
         output_dir / "unfilled.csv", index=False, encoding="utf-8-sig"
