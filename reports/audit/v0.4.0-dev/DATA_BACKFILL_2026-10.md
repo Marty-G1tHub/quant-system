@@ -67,3 +67,8 @@ post_load_checks.log 中的 `no such column: trade_date` 是临时检查脚本�
 
 ## 7. 脚本（scripts/）
 backup_db_snapshot、backfill_ftshare、backfill_xcheck_fetch（含 retry）、backfill_universe、backfill_events、backfill_index、backfill_validate、backfill_load、cleanup_daily_volume_units、backfill_post_checks；单测 tests/unit/test_backfill_scripts.py。
+
+## 8. 清理与磁盘
+- 已删除 staging 中间库（dryrun.db、final.sqlite、ft_backfill.sqlite、xcheck.sqlite，合计约 4.6G）、/tmp 探测脚本与 ftshare 探测文件、pre-load 备份残留 -shm/-wal、重复的干跑明细 json。重新校验需重新抓取。
+- 两个备份与 sha256 sidecar 保留，清理后 sha256 复核一致。
+- 磁盘已用：26,903,064,576 B → 22,040,338,432 B（释放约 4.86 GB），剩余约 107G。
