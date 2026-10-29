@@ -79,6 +79,36 @@ def symbols(ft_db: Path, db: Path = DB, since: str = "2023-10-01") -> list[str]:
     return sorted(out)
 
 
+MAIN_DB = Path(__file__).resolve().parents[1] / "data" / "quant_system.db"
+
+
+def main_db_symbols(start: str, main_db: Path = MAIN_DB) -> list[str]:
+    """主库 stock_basic 中的 A 股（含已退市）：未退市或退市日 >= start。只读打开主库。"""
+    c = sqlite3.connect(f"file:{main_db}?mode=ro", uri=True)
+    rows = c.execute(
+        "SELECT symbol, exchange FROM stock_basic WHERE security_type='stock' AND (delist_date IS NULL OR delist_date >= ?)",
+        (start,),
+    ).fetchall()
+    return sorted(f"{s}.{e}" for s, e in rows)
+
+
+def resolve_symbols(a) -> list[str]:
+    if getattr(a, "symbols_from", "ft") == "main":
+        return main_db_symbols(a.start)
+    return symbols(a.ft_db, a.db)
+
+
+def year_windows(start: str, end: str, years: int = 4) -> list[tuple[str, str]]:
+    """把 [start,end] 切成不超过 years 年的窗口（腾讯单次最多 2000 根）。"""
+    s, e = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+    out = []
+    while s <= e:
+        nxt = min(e, dt.date(s.year + years, 1, 1) - dt.timedelta(days=1))
+        out.append((s.isoformat(), nxt.isoformat()))
+        s = nxt + dt.timedelta(days=1)
+    return out
+
+
 def sample_symbols(ft_db: Path, n: int, seed: int = 20261027) -> list[str]:
     """分层抽样：窗口内提前消失（退市/终止）的全部 + 各板块随机。种子固定可复现。"""
     c = sqlite3.connect(ft_db)
@@ -94,7 +124,7 @@ def sample_symbols(ft_db: Path, n: int, seed: int = 20261027) -> list[str]:
     return sorted(pick)
 
 
-def fetch_tx(cli: requests.Session, code: str, start: str, end: str):
+def _fetch_tx_once(cli: requests.Session, code: str, start: str, end: str):
     r = cli.get(TX, params={"param": f"{prefix(code)},day,{start},{end},2000,"}, headers=UA, timeout=30)
     j = r.json()
     d = (j.get("data") or {}).get(prefix(code))
@@ -103,10 +133,29 @@ def fetch_tx(cli: requests.Session, code: str, start: str, end: str):
     return d.get("day") or []
 
 
+def fetch_tx(cli: requests.Session, code: str, start: str, end: str, sleep: float = 0.3):
+    """按 4 年窗口分段抓取并按日期去重；任何一段异常即整体抛出（不留半截数据）。"""
+    seen: dict[str, list] = {}
+    got_any = False
+    wins = year_windows(start, end)
+    for i, (ws, we) in enumerate(wins):
+        rows = _fetch_tx_once(cli, code, ws, we)
+        if rows is not None:
+            got_any = True
+            for r in rows:
+                if ws <= r[0] <= we:
+                    seen[r[0]] = r
+        if i + 1 < len(wins):
+            time.sleep(sleep)
+    if not got_any:
+        return None
+    return [seen[k] for k in sorted(seen)]
+
+
 def cmd_tx(a):
     con = connect(a.db)
     s = requests.Session()
-    syms = symbols(a.ft_db, a.db)
+    syms = resolve_symbols(a)
     si, sn = map(int, a.shard.split("/"))
     syms = syms[si::sn]
     for code in syms:
@@ -177,7 +226,7 @@ def cmd_sina(a):
 
     con = connect(a.db)
     s = requests.Session()
-    syms = sample_symbols(a.ft_db, a.n) if a.n > 0 else symbols(a.ft_db, a.db)
+    syms = sample_symbols(a.ft_db, a.n) if a.n > 0 else resolve_symbols(a)
     si, sn = map(int, a.shard.split("/"))
     syms = syms[si::sn]
     for code in syms:
@@ -279,6 +328,8 @@ def main(argv=None):
     p.add_argument("--sleep", type=float, default=0.5)
     p.add_argument("--shard", default="0/1", help="i/n：只处理第 i 份（并行但限速）")
     p.add_argument("--tries", type=int, default=3, help="retry：每只最多重试次数")
+    p.add_argument("--symbols-from", choices=["ft", "main"], default="ft",
+                   help="ft=交易所名单∪ftshare 快照（第一轮）；main=主库 stock_basic 含已退市（向前扩展）")
     a = p.parse_args(argv)
     if a.cmd == "progress":
         con = connect(a.db)
