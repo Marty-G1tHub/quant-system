@@ -43,6 +43,7 @@ def main(argv=None):
     p.add_argument("--db", type=Path, default=DB)
     p.add_argument("--start", default="2023-10-01")
     p.add_argument("--end", default="2026-10-27")
+    p.add_argument("--no-ft", action="store_true", help="不请求 ftshare（ftshare 抓取进程在跑时必须加，保持串行）")
     a = p.parse_args(argv)
     con = sqlite3.connect(a.db, timeout=60)
     con.executescript(SCHEMA)
@@ -54,14 +55,25 @@ def main(argv=None):
         con.executemany("INSERT OR REPLACE INTO idx_sina VALUES(?,?,?,?,?,?,?)", rows)
         print(code, "sina", len(rows), flush=True)
         time.sleep(0.5)
-        j = s.get("https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
-                  params={"param": f"{pf},day,{a.start},{a.end},2000,"}, headers=UA, timeout=30).json()
-        day = ((j.get("data") or {}).get(pf) or {}).get("day") or []
-        rows = [(code, r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]), float(r[8]))
-                for r in day if a.start <= r[0] <= a.end]
+        # 腾讯单次最多 2000 根，按 6 个自然年分段
+        rows = []
+        seg0 = dt.date.fromisoformat(a.start)
+        seg_end = dt.date.fromisoformat(a.end)
+        while seg0 <= seg_end:
+            seg1 = min(seg_end, dt.date(seg0.year + 6, 1, 1) - dt.timedelta(days=1))
+            j = s.get("https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
+                      params={"param": f"{pf},day,{seg0},{seg1},2000,"}, headers=UA, timeout=30).json()
+            day = ((j.get("data") or {}).get(pf) or {}).get("day") or []
+            rows += [(code, r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]), float(r[8]))
+                     for r in day if a.start <= r[0] <= a.end]
+            seg0 = seg1 + dt.timedelta(days=1)
+            time.sleep(0.5)
         con.executemany("INSERT OR REPLACE INTO idx_tx VALUES(?,?,?,?,?,?,?,?)", rows)
         print(code, "tx", len(rows), flush=True)
         time.sleep(0.5)
+        if a.no_ft:
+            con.commit()
+            continue
         y0 = dt.date.fromisoformat(a.start)
         end = dt.date.fromisoformat(a.end)
         n = 0
