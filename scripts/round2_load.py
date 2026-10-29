@@ -9,6 +9,7 @@
   factors     2010~2023 新浪后复权跳变 = 已确认分红送转事件理论比例 → HFQ_FACTOR
   corp        公司行为事件（只写 CONFIRMED：ftshare 与东财一致）
   universe    universe_recheck 提案（ST/停牌由两源确认的行）回写 universe_daily
+  rulefix     既有 is_st=1 却标 MAIN 规则的行改为 MAIN_ST
   limits      daily_price_limits（昨收两源 + 规则 = ftshare）及 daily_bars.pct_change（仅空值）
   codes       证券代码变更（只写 CONFIRMED）
   limitpool   涨停池（ftshare 涨停 + 两源收盘=确认涨停价）；封板时间/炸板次数仅在与东财一致时写
@@ -20,7 +21,7 @@ import argparse
 import json
 import sqlite3
 import sys
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -29,7 +30,6 @@ from quant_system.clock import iso_now
 from quant_system.data.bar_audit import audit_daily_bars
 from quant_system.data.universe_pit import record_hash
 from quant_system.database import Database
-from quant_system.strategy.trading_rules import price_limit_rule
 
 ST = Path("/workspace/stock-bot/staging")
 MIG = Path(__file__).resolve().parents[1] / "migrations"
@@ -310,19 +310,11 @@ def step_universe(db, rep):
             halt_known=int(r.halt_known),
             is_tradable=int(r.is_tradable),
         )
-        if new["is_st"] != row["is_st"]:
-            ld = date.fromisoformat(row["list_date"]) if row["list_date"] else None
-            td = date.fromisoformat(row["trade_date"])
-            rule = price_limit_rule(
-                row["symbol"],
-                "ST样" if new["is_st"] else "样",
-                td,
-                ld,
-                max(1, (td - ld).days) if ld and ld <= td else None,
-            )
-            if rule.name != row["limit_rule_version"]:
-                rule_changed += 1
-            new["limit_rule_version"] = rule.name
+        # 只在主板普通/ST 两种规则之间切换（其他板块 ST 与否涨跌幅相同；新股/S 股规则不动）
+        fixed = _st_rule(row["limit_rule_version"], new["is_st"])
+        if fixed != row["limit_rule_version"]:
+            rule_changed += 1
+            new["limit_rule_version"] = fixed
         payload = {k: new[k] for k in cols if k not in ("id", "reason_codes_json")}
         upd.append(
             (
@@ -348,6 +340,51 @@ def step_universe(db, rep):
         "skipped_id_mismatch": skipped,
         "limit_rule_changed": rule_changed,
         "applied_at": now,
+    }
+
+
+def _st_rule(rule: str, is_st: int) -> str:
+    if rule == "MAIN" and is_st:
+        return "MAIN_ST"
+    if rule == "MAIN_ST" and not is_st:
+        return "MAIN"
+    return rule
+
+
+def step_rulefix(db, rep):
+    """既有行 is_st=1 但规则仍为 MAIN（BaoStock 来源写入时未按 ST 定规则）→ 改为 MAIN_ST，并重算 record_hash。"""
+    cols = [
+        "id",
+        "trade_date",
+        "symbol",
+        "is_listed",
+        "is_tradable",
+        "is_st",
+        "is_suspended",
+        "st_known",
+        "halt_known",
+        "board",
+        "list_date",
+        "delist_date",
+        "limit_rule_version",
+        "source",
+        "effective_at",
+        "fetched_at",
+    ]
+    rows = db.fetch_all(
+        f"SELECT {','.join(cols)} FROM universe_daily WHERE is_st=1 AND limit_rule_version='MAIN'"
+    )
+    upd = []
+    for r in rows:
+        r = dict(r)
+        r["limit_rule_version"] = "MAIN_ST"
+        upd.append(("MAIN_ST", record_hash({k: r[k] for k in cols if k != "id"}), r["id"]))
+    db.executemany("UPDATE universe_daily SET limit_rule_version=?, record_hash=? WHERE id=?", upd)
+    rep["rulefix"] = {
+        "updated": len(upd),
+        "by_source": pd.Series([r["source"] for r in rows]).value_counts().to_dict()
+        if rows
+        else {},
     }
 
 
@@ -479,6 +516,7 @@ STEPS = {
     "factors": step_factors,
     "corp": step_corp,
     "universe": step_universe,
+    "rulefix": step_rulefix,
     "limits": step_limits,
     "codes": step_codes,
     "limitpool": step_limitpool,
