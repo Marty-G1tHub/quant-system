@@ -38,6 +38,8 @@ def test_market_analysis_migration_is_idempotent_and_uses_wal(tmp_path: Path) ->
         {"version": 10},
         {"version": 11},
         {"version": 12},
+        {"version": 13},
+        {"version": 14},
     ]
     tables = {
         row["name"]
