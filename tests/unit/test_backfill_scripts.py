@@ -136,3 +136,37 @@ def test_daily_validate_requires_two_sources_for_amount_turnover_and_third_sourc
     assert pd.isna(out.loc["000002.SZ", "amount"]) and pd.isna(out.loc["000002.SZ", "turnover"])
     assert out.loc["000004.SZ", "amount"] == 1000400.0 and out.loc["000004.SZ", "amount_src"] == "tencent=ftshare"
     assert out.loc["000004.SZ", "turnover"] == 0.0123
+
+
+def test_sina_klc_refetch_replaces_json_only_when_klc_has_data(tmp_path: Path, monkeypatch) -> None:
+    """via=json 的代码补抓 klc：klc 有数据才取代 JSON 行；klc 为空则保留 JSON 行、xlog 记 empty，不填值。"""
+    import types
+
+    mod = _load("backfill_xcheck_fetch")
+    db = tmp_path / "x.sqlite"
+    con = mod.connect(db)
+    con.executemany(
+        "INSERT INTO sina_daily VALUES(?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("000001.SZ", "2022-06-01", 10, 11, 9, 10, 100, None, None, "json"),
+            ("000002.SZ", "2022-06-01", 20, 21, 19, 20, 200, None, None, "json"),
+        ],
+    )
+    con.commit()
+    klc = pd.DataFrame(
+        {"date": ["2015-01-05", "2022-06-01"], "open": [5.0, 10.0], "high": [5.5, 11.0], "low": [4.5, 9.0],
+         "close": [5.0, 10.0], "volume": [50.0, 100.0], "amount": [250.0, 1000.0], "turnover": [0.01, 0.02]}
+    )
+    fake = types.SimpleNamespace(stock_zh_a_daily=lambda pfx, s, e, adj: klc if pfx == "sz000001" else pd.DataFrame())
+    monkeypatch.setitem(sys.modules, "akshare", fake)
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    mod.main(["sina_klc", "--db", str(db), "--start", "2010-01-01", "--end", "2023-10-08", "--sleep", "0"])
+    con = sqlite3.connect(db)
+    rows = con.execute("SELECT symbol, trade_date, amount, via FROM sina_daily ORDER BY 1, 2").fetchall()
+    assert rows == [
+        ("000001.SZ", "2015-01-05", 250.0, "klc"),
+        ("000001.SZ", "2022-06-01", 1000.0, "klc"),
+        ("000002.SZ", "2022-06-01", None, "json"),
+    ]
+    st = dict(con.execute("SELECT key, status FROM xlog WHERE task='sina_klc'").fetchall())
+    assert st == {"000001.SZ": "ok", "000002.SZ": "empty"}

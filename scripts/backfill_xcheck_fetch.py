@@ -270,6 +270,11 @@ def cmd_retry(a):
     con = connect(a.db)
     s = requests.Session()
     todo = con.execute("SELECT task, key, status FROM xlog WHERE status IN ('failed','empty') ORDER BY task, key").fetchall()
+    if a.task:
+        todo = [t for t in todo if t[0] == a.task]
+    if a.keys:
+        want = set(a.keys.split(","))
+        todo = [t for t in todo if t[1] in want]
     start, end = a.start.replace("-", ""), a.end.replace("-", "")
     for task, code, old in todo:
         pfx = prefix(code)
@@ -317,12 +322,59 @@ def cmd_retry(a):
         time.sleep(a.sleep)
 
 
+def cmd_sina_klc(a):
+    """对 sina_daily 中 via=json 的代码（JSON 回退最多 1023 根，早段只有腾讯单源）单进程串行补抓新浪 klc。
+    klc 有数据 → INSERT OR REPLACE（via=klc，同日 JSON 行被 klc 行取代）；klc 仍为空/失败 → 保留原 JSON 行，
+    xlog(task=sina_klc) 记 empty/failed，不填值。可续跑。"""
+    import akshare as ak
+
+    con = connect(a.db)
+    syms = [r[0] for r in con.execute("SELECT DISTINCT symbol FROM sina_daily WHERE via='json' ORDER BY 1")]
+    start, end = a.start.replace("-", ""), a.end.replace("-", "")
+    print(f"sina_klc 目标 {len(syms)} 只", flush=True)
+    for code in syms:
+        if done(con, "sina_klc", code):
+            continue
+        df, note = None, ""
+        for att in range(a.tries):
+            try:
+                df = ak.stock_zh_a_daily(prefix(code), start, end, "")
+                note = ""
+                break
+            except Exception as e:  # noqa: BLE001
+                note = f"klc×{att + 1} {type(e).__name__}: {str(e)[:60]}"
+                time.sleep(3 * 2**att)
+        if note:
+            xlog(con, "sina_klc", code, "failed", 0, note)
+        elif df is None or len(df) == 0:
+            xlog(con, "sina_klc", code, "empty", 0, "klc 无K线，保留 JSON 行")
+        else:
+            rows = [(code, str(r.date), r.open, r.high, r.low, r.close, r.volume, r.amount, r.turnover, "klc")
+                    for r in df.itertuples()]
+            con.executemany("INSERT OR REPLACE INTO sina_daily VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+            xlog(con, "sina_klc", code, "ok", len(rows), "klc 取代 JSON")
+        print(code, con.execute("SELECT status, rows, note FROM xlog WHERE task='sina_klc' AND key=?", (code,)).fetchone(),
+              flush=True)
+        time.sleep(a.sleep)
+
+
 def main(argv=None):
     import socket
     # akshare/urllib 请求缺省无超时，曾导致进程卡死在 socket 上；统一兜底 60 秒
     socket.setdefaulttimeout(60)
+    # requests 显式 timeout=None 时不受 socket 默认超时约束（akshare 不传 timeout）→ 给 Session.request 补默认超时
+    if not getattr(requests.Session.request, "_default_timeout", False):
+        _orig_request = requests.Session.request
+
+        def _request_with_timeout(self, method, url, **kw):
+            if kw.get("timeout") is None:
+                kw["timeout"] = (15, 60)
+            return _orig_request(self, method, url, **kw)
+
+        _request_with_timeout._default_timeout = True
+        requests.Session.request = _request_with_timeout
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("cmd", choices=["tx", "sina", "retry", "tx_turnover", "progress"])
+    p.add_argument("cmd", choices=["tx", "sina", "retry", "tx_turnover", "sina_klc", "progress"])
     p.add_argument("--db", type=Path, default=DB)
     p.add_argument("--ft-db", type=Path, default=FT_DB)
     p.add_argument("--start", default="2023-10-01")
@@ -331,6 +383,8 @@ def main(argv=None):
     p.add_argument("--sleep", type=float, default=0.5)
     p.add_argument("--shard", default="0/1", help="i/n：只处理第 i 份（并行但限速）")
     p.add_argument("--tries", type=int, default=3, help="retry：每只最多重试次数")
+    p.add_argument("--task", default="", help="retry：只重试该 task（sina/sina_hfq/tx）")
+    p.add_argument("--keys", default="", help="retry：只重试这些代码（逗号分隔）")
     p.add_argument("--symbols-from", choices=["ft", "main"], default="ft",
                    help="ft=交易所名单∪ftshare 快照（第一轮）；main=主库 stock_basic 含已退市（向前扩展）")
     a = p.parse_args(argv)
@@ -339,7 +393,7 @@ def main(argv=None):
         for r in con.execute("SELECT task,status,count(*),sum(rows) FROM xlog GROUP BY 1,2"):
             print(r)
         return
-    {"tx": cmd_tx, "sina": cmd_sina, "retry": cmd_retry, "tx_turnover": cmd_tx_turnover}[a.cmd](a)
+    {"tx": cmd_tx, "sina": cmd_sina, "retry": cmd_retry, "tx_turnover": cmd_tx_turnover, "sina_klc": cmd_sina_klc}[a.cmd](a)
 
 
 if __name__ == "__main__":
