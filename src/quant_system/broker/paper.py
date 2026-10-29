@@ -7,6 +7,7 @@ from typing import Any
 from quant_system.broker.base import Broker, OrderRequest
 from quant_system.clock import iso_now, now, today
 from quant_system.constants import LOT_SIZE, OrderStatus, Side
+from quant_system.data.corporate_actions import action_from_row, apply_action
 from quant_system.database import Database
 from quant_system.strategy.st_rule import lookup_st_status
 
@@ -641,9 +642,132 @@ class PaperBroker(Broker):
         )
         return sum(self.cancel_order(str(row["order_id"])) for row in rows)
 
+    def apply_corporate_actions(self, trade_date: str | None = None) -> dict[str, list[dict]]:
+        """除权除息日调整模拟持仓（幂等）。
+
+        只应用 status=CONFIRMED（两源一致）且 last_buy_date < ex_date <= 当日、尚未入账的事件；
+        送转增股数、税后现金红利进现金、成本下调。未确认事件只写 data_quality_events 告警。
+        """
+        import json
+        from datetime import date as _date
+
+        day = trade_date or today().isoformat()
+        applied: list[dict] = []
+        warnings: list[dict] = []
+        if not self.database.fetch_one(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='corporate_action_events'"
+        ):
+            return {"applied": applied, "warnings": warnings}
+        for position in self.get_positions():
+            symbol = str(position["symbol"])
+            last_buy = str(position.get("last_buy_date") or "")
+            rows = self.database.fetch_all(
+                "SELECT e.* FROM corporate_action_events e WHERE e.symbol=? AND e.ex_date<=? "
+                "AND e.ex_date>? AND NOT EXISTS(SELECT 1 FROM corporate_action_applications a "
+                "WHERE a.symbol=e.symbol AND a.ex_date=e.ex_date) ORDER BY e.ex_date",
+                (symbol, day, last_buy),
+            )
+            for row in rows:
+                action = action_from_row(row)
+                if action.is_noop:
+                    continue
+                if not action.confirmed:
+                    details = json.dumps(
+                        {"symbol": symbol, "ex_date": action.ex_date.isoformat()},
+                        ensure_ascii=False,
+                    )
+                    if not self.database.fetch_one(
+                        "SELECT id FROM data_quality_events WHERE check_name=? AND details_json=?",
+                        ("CORPORATE_ACTION_UNCONFIRMED", details),
+                    ):
+                        self.database.execute(
+                            "INSERT INTO data_quality_events(event_time,trade_date,provider,"
+                            "severity,check_name,details_json,created_at) VALUES(?,?,?,?,?,?,?)",
+                            (
+                                iso_now(),
+                                day,
+                                "paper",
+                                "WARNING",
+                                "CORPORATE_ACTION_UNCONFIRMED",
+                                details,
+                                iso_now(),
+                            ),
+                        )
+                    warnings.append({"symbol": symbol, "ex_date": action.ex_date.isoformat()})
+                    continue
+                holding_days = (
+                    (action.ex_date - _date.fromisoformat(last_buy[:10])).days if last_buy else None
+                )
+                with self.database.transaction() as connection:
+                    current = connection.execute(
+                        "SELECT * FROM positions WHERE symbol=?", (symbol,)
+                    ).fetchone()
+                    if not current or int(current["quantity"]) <= 0:
+                        continue
+                    quantity = int(current["quantity"])
+                    sellable = int(current["sellable_quantity"])
+                    result = apply_action(
+                        quantity, float(current["average_cost"]), action, holding_days
+                    )
+                    # 送转股按原持仓的可卖比例同步可卖（红股上市日=除权日）
+                    added_sellable = (result.shares_added * sellable) // quantity
+                    stamp = iso_now()
+                    connection.execute(
+                        "UPDATE positions SET quantity=?,sellable_quantity=?,average_cost=?,"
+                        "updated_at=? WHERE symbol=?",
+                        (
+                            result.quantity_after,
+                            sellable + added_sellable,
+                            result.average_cost_after,
+                            stamp,
+                            symbol,
+                        ),
+                    )
+                    cash = self._cash(connection) + result.cash_in
+                    connection.execute(
+                        "INSERT INTO system_settings(key,value,updated_at) VALUES('paper_cash',?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,"
+                        "updated_at=excluded.updated_at",
+                        (str(cash), stamp),
+                    )
+                    connection.execute(
+                        "INSERT INTO corporate_action_applications(symbol,ex_date,quantity_before,"
+                        "quantity_after,average_cost_before,average_cost_after,cash_in,tax,"
+                        "details_json,applied_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            symbol,
+                            action.ex_date.isoformat(),
+                            quantity,
+                            result.quantity_after,
+                            result.average_cost_before,
+                            result.average_cost_after,
+                            result.cash_in,
+                            result.tax,
+                            json.dumps(
+                                {
+                                    "holding_days": holding_days,
+                                    "fraction_dropped": result.fraction_dropped,
+                                    "sources": list(action.sources),
+                                },
+                                ensure_ascii=False,
+                            ),
+                            stamp,
+                        ),
+                    )
+                applied.append(
+                    {
+                        "symbol": symbol,
+                        "ex_date": action.ex_date.isoformat(),
+                        "quantity_after": result.quantity_after,
+                        "cash_in": result.cash_in,
+                    }
+                )
+        return {"applied": applied, "warnings": warnings}
+
     def sync_account(self) -> dict[str, float]:
         evaluation_time = now()
         current_day = today().isoformat()
+        self.apply_corporate_actions(current_day)
         for position in self.get_positions():
             snapshot = self.database.fetch_one(
                 "SELECT price FROM intraday_snapshots WHERE symbol=? AND trade_date<=? "

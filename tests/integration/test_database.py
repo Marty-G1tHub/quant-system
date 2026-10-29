@@ -57,6 +57,7 @@ def test_migration_and_wal(tmp_path: Path) -> None:
         {"version": 9},
         {"version": 10},
         {"version": 11},
+        {"version": 12},
     ]
     sector_columns = {row["name"] for row in database.fetch_all("PRAGMA table_info(sectors)")}
     assert {"constituent_count", "quote_coverage", "aggregation_method"}.issubset(sector_columns)

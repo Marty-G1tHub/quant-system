@@ -15,6 +15,7 @@ from quant_system.clock import iso_now, now, parse_datetime, today
 from quant_system.constants import MarketRegime, Side
 from quant_system.copilot.feedback import review_pending_copilot
 from quant_system.copilot.job import run_copilot
+from quant_system.data.corporate_actions import load_actions
 from quant_system.data.minute_promotion import promote_minute_staging, report_to_dict
 from quant_system.data.normalize import normalize_volume_to_shares
 from quant_system.data.provider_manager import ProviderManager
@@ -2370,6 +2371,15 @@ def backtest(
         )
         if not universe_frame.empty:
             pit_kwargs["universe"] = universe_frame
+        # 除权除息：只有表存在时接入；两源确认才调整，未确认只告警
+        if context.database.fetch_one(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='corporate_action_events'"
+        ):
+            pit_kwargs["corporate_actions"] = load_actions(
+                context.database.fetch_all,
+                (warmup_start or date(1990, 1, 1)).isoformat(),
+                (end or date(2100, 1, 1)).isoformat(),
+            )
     try:
         metrics = run_backtest_mode(
             effective_mode,

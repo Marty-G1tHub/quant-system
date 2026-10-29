@@ -13,6 +13,9 @@
 - **数据补全（详见 reports/audit/v0.4.0-dev/DATA_BACKFILL_2026-10.md）**：新浪+腾讯两源交叉、ftshare/库内既有行第三源反证，只写两源一致数据。daily_bars 62,487→3,999,965（5,683 只，2023-10-09~2026-10-27）、index_bars +3,943（修 6 行污染/手口径）、HFQ 因子 +14,085、universe_daily +3,643,111、stock_basic +374、trade_calendar +196；成交额/换手率两源不一致置空，状态未知标 unknown。写前备份 sha256 校验；新增 scripts/backfill_* 与 backfill_post_checks.py。
 - **ST 硬规则（Marty 2026-10-29）**：`exclude_st` 默认 true（strategy/risk/paper 三处）。ST、*ST、名称含"退"、退市整理期都算 ST，**状态未知也按 ST 处理**。在策略选股、RiskEngine 下单前（查 universe_daily 时点行→stock_basic）、PaperBroker 下单校验、回测信号日与 D+1 成交日各拦一次，只拦买入；持仓变 ST 后可以卖、不能加仓。新增 `strategy/st_rule.py`。
 - **回测接入时点股票池（PIT）**：DAILY_PROXY 回测从 universe_daily 读取当日在市、停牌、ST 状态，包括已退市股票。行缺失、ST 未知、停牌状态未知都排除并计数；整日缺池时不选股（fail-closed）。`point_in_time_universe` 和 `survivorship_bias` 改为按真实覆盖率计算，并输出 `pit_*` 计数。不传 universe 时仍如实标 false/true。新增 `backtest/pit_universe.py`。
+- **除权除息调整持仓**：新增迁移 012（`corporate_action_events` 事件表、`corporate_action_applications` 模拟盘入账台账）与 `data/corporate_actions.py`。只有两源一致（status=CONFIRMED）的事件才调整：送转按 floor 增加股数（零碎股舍去并记录），现金红利扣差别化红利税（≤1 月 20%、1 月~1 年 10%、>1 年 0；送股按面值计税）后进现金，总成本扣减到账现金；未确认事件只告警。DAILY_PROXY 回测在除权日开盘前处理，用除权参考价算涨跌停，输出 `corporate_actions_applied.csv` / `corporate_action_warnings.csv` 与 `corporate_action_*` 计数；PaperBroker `apply_corporate_actions()` 幂等入账（sync_account 开头自动调用），未确认写 data_quality_events。事件表要等两源确认数据写库后才生效。
+- **ftshare 接入（带 key）**：`scripts/ftshare_client.py`（从环境变量或 600 权限文件读 key，日志 URL/header 脱敏，串行 1 次/秒，429 退避）与 `scripts/ftshare_fetch.py`（ST 历史、停牌、涨跌停价、涨停池、申万行业历史、分红、代码变更 → staging）。ftshare 只算一个来源。
+- 测试（除权除息）：324 passed / 2 skipped；ruff 通过。
 - 测试（ST+PIT）：311 passed / 2 skipped；ruff 通过。
 - 测试（补数后）：284 passed / 2 skipped；ruff 通过；doctor exit 0；DAILY_PROXY 回测 exit 0。
 - 测试：Linux 下 279 passed / 2 skipped（改进前 Linux 无法收集运行）；ruff check 通过。

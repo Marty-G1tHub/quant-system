@@ -21,6 +21,7 @@ from quant_system.backtest.stats import (
     wilson_interval,
 )
 from quant_system.constants import LOT_SIZE, MarketRegime, Side
+from quant_system.data.corporate_actions import apply_action, ex_reference_price, index_actions
 from quant_system.features import compute_features
 from quant_system.risk import RiskEngine
 from quant_system.strategy.market_regime import classify_regime
@@ -112,6 +113,7 @@ def run_daily_proxy_backtest(
     broker_config: dict[str, Any] | None = None,
     analysis_start: date | None = None,
     universe: pd.DataFrame | None = None,
+    corporate_actions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run a T+1, event-driven portfolio simulation over daily proxy data.
 
@@ -123,6 +125,10 @@ def run_daily_proxy_backtest(
     ``universe``（universe_daily 行）给出时启用时点股票池：每个信号日只用当日上市、
     非停牌、状态已知的股票选股；状态未知排除并计数。``exclude_st``（默认 true）时
     ST/*ST/退市整理/ST 未知不买，已有持仓变 ST 仍可卖出。
+
+    ``corporate_actions``（corporate_action_events 行）给出时，除权除息日开盘前：两源确认的
+    送转增加股数、现金红利（差别化红利税后）进现金、成本相应下调，并用除权参考价算涨跌停；
+    未确认事件只告警（corporate_action_warnings），不调整。
     """
 
     if initial_cash <= 0:
@@ -135,6 +141,12 @@ def run_daily_proxy_backtest(
     strategy = TailLimitStrategy(strategy_settings)
     exclude_st = bool(strategy_settings.get("exclude_st", True))
     pit = PitUniverse.from_frame(universe) if universe is not None else None
+    actions = index_actions(corporate_actions or [])
+    actions_by_day: dict[date, list[Any]] = {}
+    for (_symbol, ex_day), action in actions.items():
+        actions_by_day.setdefault(ex_day, []).append(action)
+    actions_applied: list[dict[str, Any]] = []
+    action_warnings: list[dict[str, Any]] = []
     trade_dates = sorted(features["trade_date"].unique())
     if analysis_start is not None:
         trade_dates = [value for value in trade_dates if value >= analysis_start]
@@ -167,6 +179,45 @@ def run_daily_proxy_backtest(
         daily_buy_value = 0.0
         daily_turnover_value = 0.0
         participation_rate = float(broker_settings.get("participation_rate") or 0.0)
+
+        # 除权除息：开盘前处理（只用两源确认事件；未确认只告警）
+        for action in actions_by_day.get(trade_date, []):
+            symbol = action.symbol
+            if not action.confirmed:
+                if symbol in positions:
+                    action_warnings.append(
+                        {
+                            "trade_date": trade_date.isoformat(),
+                            "symbol": symbol,
+                            "reason": "CORPORATE_ACTION_UNCONFIRMED",
+                        }
+                    )
+                continue
+            if symbol in last_close:
+                last_close[symbol] = ex_reference_price(last_close[symbol], action)
+            position = positions.get(symbol)
+            if position is None:
+                continue
+            result = apply_action(
+                position.quantity,
+                position.average_cost,
+                action,
+                holding_days=(trade_date - position.buy_date).days,
+            )
+            position.quantity = result.quantity_after
+            position.average_cost = result.average_cost_after
+            cash += result.cash_in
+            actions_applied.append(
+                {
+                    "trade_date": trade_date.isoformat(),
+                    "symbol": symbol,
+                    "quantity_before": result.quantity_before,
+                    "quantity_after": result.quantity_after,
+                    "cash_in": result.cash_in,
+                    "tax": result.tax,
+                    "fraction_dropped": result.fraction_dropped,
+                }
+            )
 
         for symbol, position in list(positions.items()):
             if position.buy_date >= trade_date:
@@ -537,6 +588,14 @@ def run_daily_proxy_backtest(
         capacity_events,
         pit_metrics=(pit.metrics(set(features["symbol"].astype(str))) if pit is not None else None),
         exclude_st=exclude_st,
+        corporate_action_stats={
+            "corporate_actions_loaded": len(actions),
+            "corporate_actions_confirmed": sum(a.confirmed for a in actions.values()),
+            "corporate_actions_applied": len(actions_applied),
+            "corporate_action_warnings": len(action_warnings),
+            "corporate_action_adjusted": corporate_actions is not None,
+        },
+        corporate_action_rows=(actions_applied, action_warnings),
     )
 
 
@@ -764,6 +823,8 @@ def _write_outputs(
     capacity_events: list[dict[str, Any]] | None = None,
     pit_metrics: dict[str, Any] | None = None,
     exclude_st: bool = True,
+    corporate_action_stats: dict[str, Any] | None = None,
+    corporate_action_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     capacity_events = capacity_events or []
     equity = pd.DataFrame(equity_records)
@@ -881,6 +942,16 @@ def _write_outputs(
     }
     if pit_metrics is not None:
         metrics.update({key: value for key, value in pit_metrics.items() if key not in metrics})
+    if corporate_action_stats is not None:
+        metrics.update(corporate_action_stats)
+    if corporate_action_rows is not None:
+        applied_rows, warning_rows = corporate_action_rows
+        pd.DataFrame(applied_rows).to_csv(
+            output_dir / "corporate_actions_applied.csv", index=False, encoding="utf-8-sig"
+        )
+        pd.DataFrame(warning_rows).to_csv(
+            output_dir / "corporate_action_warnings.csv", index=False, encoding="utf-8-sig"
+        )
     trade_frame.to_csv(output_dir / "trades.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(unfilled, columns=["trade_date", "symbol", "side", "reason"]).to_csv(
         output_dir / "unfilled.csv", index=False, encoding="utf-8-sig"
