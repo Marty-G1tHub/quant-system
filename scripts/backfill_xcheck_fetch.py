@@ -318,6 +318,9 @@ def cmd_retry(a):
 
 
 def main(argv=None):
+    import socket
+    # akshare/urllib 请求缺省无超时，曾导致进程卡死在 socket 上；统一兜底 60 秒
+    socket.setdefaulttimeout(60)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("cmd", choices=["tx", "sina", "retry", "tx_turnover", "progress"])
     p.add_argument("--db", type=Path, default=DB)
