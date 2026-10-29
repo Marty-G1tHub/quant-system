@@ -7,6 +7,7 @@ ST（两源一致才改为已知）：
 - 日期严格落在 A 的区间内部（不含首尾边界日） 且 B 曾带风险名称 → is_st=1、st_known=1（ST_POS_FT_SINA）。
 - 其余（只有一源、两源矛盾、边界日、B 抓取失败）→ 保持未知。
 停牌：当日主库有新浪+腾讯两源一致日线且成交量>0 → is_suspended=0、halt_known=1（BAR_TWO_SOURCE）；
+当日两源均无日线且 ftshare 全天停牌名单包含该股 → is_suspended=1、halt_known=1（FT_SUSP_NO_BAR）；
 否则保持未知（ftshare 停牌只算一源，且其早年覆盖未知）。
 """
 
@@ -53,6 +54,16 @@ def main() -> None:
     # 只有 st 任务全部 ok，才能把「无区间」解读为「从未 ST」
     if ok_batches != all_batches or ok_batches == 0:
         raise SystemExit(f"ftshare st 未全部成功：{ok_batches}/{all_batches}")
+    # ftshare 全天停牌名单（仅 fetch_log ok 的交易日）
+    susp_days = {
+        _iso(k)
+        for (k,) in ft.execute("SELECT qkey FROM fetch_log WHERE task='susp' AND status='ok'")
+    }
+    full_day_susp: set[tuple[str, str]] = set()
+    for key, payload in ft.execute("SELECT qkey,payload FROM ft_raw WHERE task='susp'"):
+        for rec in json.loads(payload):
+            if rec.get("suspension_type") == "full-day":
+                full_day_susp.add((str(rec["symbol"])[:6], _iso(key)))
     main_db = sqlite3.connect(f"file:{MAIN}?mode=ro", uri=True)
     ft_symbols = {r[0][:6] for r in main_db.execute("SELECT symbol FROM stock_basic")}
     names = {}
@@ -72,7 +83,8 @@ def main() -> None:
         "SELECT u.id,u.trade_date,u.symbol,u.is_listed,u.is_st,u.st_known,u.is_suspended,"
         "u.halt_known,u.is_tradable,u.reason_codes_json,"
         "EXISTS(SELECT 1 FROM daily_bars d WHERE d.symbol=u.symbol AND d.trade_date=u.trade_date "
-        "AND d.data_source LIKE '%xcheck%' AND d.volume>0) "
+        "AND d.data_source LIKE '%xcheck%' AND d.volume>0),"
+        "EXISTS(SELECT 1 FROM daily_bars d WHERE d.symbol=u.symbol AND d.trade_date=u.trade_date) "
         "FROM universe_daily u WHERE u.st_known=0 OR u.halt_known=0"
     ).fetchall()
     for (
@@ -87,6 +99,7 @@ def main() -> None:
         tradable,
         reasons_json,
         has_bar,
+        any_bar,
     ) in rows:
         reasons = [r for r in json.loads(reasons_json or "[]")]
         new = {"is_st": is_st, "st_known": st_known, "is_suspended": susp, "halt_known": halt_known}
@@ -107,11 +120,21 @@ def main() -> None:
             if new["st_known"]:
                 reasons = [r for r in reasons if r != "HISTORICAL_ST_UNKNOWN"] + [tag]
         if not halt_known:
+            ft_susp = (symbol, day) in full_day_susp
             if has_bar:
+                if ft_susp:
+                    stats["HALT_CONFLICT_BAR_VS_FT_SUSP"] += 1
                 new.update(is_suspended=0, halt_known=1)
                 stats["HALT_BAR_TWO_SOURCE"] += 1
                 reasons = [r for r in reasons if r != "HISTORICAL_HALT_UNKNOWN"] + [
                     "HALT_BAR_TWO_SOURCE"
+                ]
+            elif ft_susp and not any_bar and listed and day in susp_days:
+                # 新浪、腾讯均无当日日线 + ftshare 全天停牌名单 → 两源一致停牌
+                new.update(is_suspended=1, halt_known=1)
+                stats["HALT_FT_SUSP_NO_BAR"] += 1
+                reasons = [r for r in reasons if r != "HISTORICAL_HALT_UNKNOWN"] + [
+                    "HALT_FT_SUSP_NO_BAR"
                 ]
             else:
                 stats["HALT_STILL_UNKNOWN"] += 1
