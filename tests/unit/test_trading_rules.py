@@ -66,3 +66,22 @@ def test_star_cdr_689_uses_star_limit() -> None:
 def test_st_detection_is_prefix_based() -> None:
     assert price_limit_rule("600001", "ASTRA示例", date(2026, 1, 1)).name == "MAIN"
     assert price_limit_rule("600001", "S*ST示例", date(2026, 1, 1)).name == "MAIN_ST"
+
+
+def test_chinext_302_segment_uses_chinext_rule() -> None:
+    # 300114→302132（中航成飞）2025-02-17 启用，适用创业板 20%（深交所公告 + ftshare stk-limit）。
+    rule = price_limit_rule("302132", "中航成飞", date(2026, 9, 23), date(2010, 8, 27), 3900)
+    assert rule.name == "CHINEXT"
+    assert limit_prices(59.95, rule) == (71.94, 47.96)
+
+
+def test_unreformed_s_share_keeps_five_percent_after_st_reform() -> None:
+    # S佳通：未股改股票 ±5%（上证发〔2014〕3号），2026-07-06 后仍为 5%。
+    rule = price_limit_rule("600182", "S佳通", date(2026, 9, 23), date(1999, 5, 7), 6000)
+    assert rule.name == "MAIN_UNREFORMED_S"
+    assert limit_prices(12.78, rule) == (13.42, 12.14)
+    # 简称以 ST 开头的不是未股改股票
+    assert price_limit_rule("600000", "ST样例", date(2026, 9, 23)).name == "MAIN_ST"
+    # 改革前 S*ST 仍为 5%
+    old = price_limit_rule("600092", "S*ST精密", date(2007, 3, 1), date(1990, 1, 1), 3000)
+    assert old.ratio is not None and float(old.ratio) == 0.05

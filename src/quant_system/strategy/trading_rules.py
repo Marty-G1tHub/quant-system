@@ -9,6 +9,9 @@ DEFAULT_RULES: dict[str, Any] = {
     "tick_size": 0.01,
     "main_ratio": 0.10,
     "main_st_ratio": 0.05,
+    # 未股改股票（简称冠以“S”，如 S佳通）涨跌幅 ±5%（上证发〔2014〕3号）；
+    # 2026-07-06 新交易规则实施后仍为 ±5%（不随 ST 调整为 10%）。
+    "unreformed_s_ratio": 0.05,
     # 2026-07-06 起沪深主板风险警示股票（ST/*ST）涨跌幅由 5% 调整为 10%
     # （上证发〔2026〕41号《上海证券交易所交易规则（2026年修订）》及深交所同步修订）。
     "main_st_ratio_after_reform": 0.10,
@@ -50,7 +53,8 @@ def _board(symbol: str) -> str:
     # 688 为科创板普通股票，689 为科创板存托凭证（CDR，例如 689009），均适用 20% 涨跌幅。
     if symbol.startswith(("688", "689")):
         return "STAR"
-    if symbol.startswith(("300", "301")):
+    # 302 为创业板新代码段（如 300114→302132 中航成飞，2025-02-17 启用，适用创业板规则）。
+    if symbol.startswith(("300", "301", "302")):
         return "CHINEXT"
     return "MAIN"
 
@@ -63,6 +67,13 @@ def _is_risk_warning(name: str) -> bool:
 
     normalized = str(name or "").strip().upper().replace("＊", "*")
     return normalized.startswith(("ST", "*ST", "S*ST", "SST"))
+
+
+def _is_unreformed_s(name: str) -> bool:
+    """简称以“S”开头、但不是 ST 风险警示前缀的未股改股票（如 S佳通）。"""
+
+    normalized = str(name or "").strip().upper()
+    return normalized.startswith("S") and not normalized.startswith("ST")
 
 
 def price_limit_rule(
@@ -131,7 +142,14 @@ def price_limit_rule(
             if trade_date >= date.fromisoformat(str(rules["main_st_reform_date"]))
             else "main_st_ratio"
         )
-        return PriceLimitRule("MAIN_ST", _decimal(rules, st_ratio_key), tick=tick)
+        st_rule = PriceLimitRule("MAIN_ST", _decimal(rules, st_ratio_key), tick=tick)
+        if _is_unreformed_s(name):
+            unreformed = _decimal(rules, "unreformed_s_ratio")
+            if unreformed < st_rule.ratio:  # type: ignore[operator]
+                return PriceLimitRule("MAIN_UNREFORMED_S", unreformed, tick=tick)
+        return st_rule
+    if _is_unreformed_s(name):
+        return PriceLimitRule("MAIN_UNREFORMED_S", _decimal(rules, "unreformed_s_ratio"), tick=tick)
     return PriceLimitRule("MAIN", _decimal(rules, "main_ratio"), tick=tick)
 
 

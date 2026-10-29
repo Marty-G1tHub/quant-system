@@ -25,7 +25,8 @@ from quant_system.strategy.trading_rules import limit_prices, price_limit_rule  
 MAIN = ROOT / "proj" / "data" / "quant_system.db"
 FT = ROOT / "staging" / "ftshare.sqlite"
 OUT = ROOT / "staging" / "price_limits.sqlite"
-TOL = 0.005
+RECHECK = ROOT / "staging" / "universe_recheck.sqlite"
+TOL = 0.005 + 1e-6  # 除权参考价按分四舍五入，允许半分边界
 
 
 def main() -> None:
@@ -51,6 +52,16 @@ def main() -> None:
             "WHERE action_type='HFQ_FACTOR'"
         )
     }
+    # universe 复核提案（两源确认的 ST 状态）优先于主库未知值
+    st_prop: dict[tuple[str, str], int] = {}
+    if RECHECK.exists():
+        rc = sqlite3.connect(f"file:{RECHECK}?mode=ro", uri=True)
+        st_prop = {
+            (s, d): v
+            for d, s, v in rc.execute(
+                "SELECT trade_date,symbol,is_st FROM proposal WHERE st_known=1"
+            )
+        }
     out = sqlite3.connect(OUT)
     out.execute(
         "CREATE TABLE IF NOT EXISTS daily_price_limits(symbol TEXT, trade_date TEXT, close REAL,"
@@ -83,6 +94,8 @@ def main() -> None:
             if item is None:
                 stats["ft_missing"] += 1
                 continue
+            if is_st is None:
+                is_st = st_prop.get((symbol, iso))
             factor = hfq.get((symbol, iso))
             expected = (prev / factor if factor else prev) if prev else None
             ft_pre = item.get("pre_close")

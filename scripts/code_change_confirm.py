@@ -4,7 +4,7 @@
 来源 B：券商转载的北交所官方对照表——国金证券「北交所第二批存量股票新旧代码对照表」PDF（242 只）
         与 4 家券商公告一致的首批 6 只试点名单（staging/raw/）；生效日来自券商公告：
         试点 2025-05-06，其余 2025-10-09。
-新旧代码与生效日两源都一致 → CONFIRMED；非北交所的变更暂无第二来源 → UNCONFIRMED（不用于改写历史）。
+新旧代码与生效日两源都一致 → CONFIRMED；非北交所的变更以上市公司实施公告为第二来源，生效日须与 ftshare 新代码首日一致，否则 UNCONFIRMED（不用于改写历史）。
 """
 
 from __future__ import annotations
@@ -86,22 +86,31 @@ def main() -> None:
                 now,
             )
         )
+    ann = json.loads((RAW / "non_bse_code_changes_from_announcements.json").read_text())
+    ann_map = {(p["old"], p["new"]): p for p in ann["pairs"]}
     for (old, new), tl in timeline.items():
         if new.startswith("920"):
             continue
+        a = ann_map.get((old, new))
+        first_day = _iso(tl["new_first_trade_dt"])
+        ok = bool(a and a["effective_date"] == first_day)
+        status = "CONFIRMED" if ok else "UNCONFIRMED"
         rec = [
             old,
             new,
             tl.get("stock_name"),
-            _iso(tl["new_first_trade_dt"]),
+            first_day,
             _iso(tl["old_last_trade_dt"]),
-            "UNCONFIRMED",
+            status,
         ]
-        stats["UNCONFIRMED"] += 1
+        stats[status] += 1
         rows.append(
             (
                 *rec,
-                json.dumps({"ftshare": ["stk-code-change"]}),
+                json.dumps(
+                    {"ftshare": ["stk-code-change"], "announcements": a["sources"] if a else []},
+                    ensure_ascii=False,
+                ),
                 hashlib.sha256(json.dumps(rec).encode()).hexdigest(),
                 now,
             )
