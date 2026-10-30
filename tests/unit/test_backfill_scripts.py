@@ -170,3 +170,14 @@ def test_sina_klc_refetch_replaces_json_only_when_klc_has_data(tmp_path: Path, m
     ]
     st = dict(con.execute("SELECT key, status FROM xlog WHERE task='sina_klc'").fetchall())
     assert st == {"000001.SZ": "ok", "000002.SZ": "empty"}
+
+
+def test_round2_universe2010_name_helpers():
+    m = _load("round2_load")
+    # 去掉现名里的 ST 前缀，保留 S 股前缀（S 股涨跌幅规则靠名称判断）
+    assert m._base_name("*ST康美") == "康美"
+    assert m._base_name("ST东海A") == "东海A"
+    assert m._base_name("S佳通") == "S佳通"
+    assert m._risky_name("*ST海润") and m._risky_name("退市海润") and m._risky_name("PT水仙")
+    assert not m._risky_name("平安银行")
+    assert m._iso8("20120104") == "2012-01-04" and m._iso8(None) is None

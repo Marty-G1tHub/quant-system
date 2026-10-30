@@ -7,6 +7,7 @@
 - 指数：新浪 vs 腾讯 OHLC 差 ≤0.011 才确认；成交量两源差 ≤1% 才保留，否则置空；成交额只有腾讯一源 → 置空。
 - 复权因子：新浪后复权因子的跳变日；与 staging/corporate_actions.sqlite 中 CONFIRMED（ftshare=东财）事件
   同日且理论比例一致 → confirmed_ca；其余不写。
+- 第三源（third）：ftshare stk-limit 昨收对照两源确认的前一日收盘（除权日跳过），不一致 → conflict_third。
 """
 
 from __future__ import annotations
@@ -180,9 +181,70 @@ def stage_factor(xc, fin) -> dict:
     }
 
 
+def stage_third(xc, fin) -> dict:
+    """第三源：ftshare stk-limit 的 pre_close（D 日昨收）对照两源确认的 D-1 收盘。
+
+    除权除息日（新浪 hfq 跳变日 ∪ 公司行为 ex_date）昨收会被交易所调整 → 跳过不比。
+    非除权日差 >0.006 → 该 D-1 行改为 conflict_third（不写库）。只读 ftshare，不发请求。
+    """
+    ft = sqlite3.connect(f"file:{ST / 'ftshare.sqlite'}?mode=ro", uri=True)
+    cal = pd.read_sql("SELECT trade_date FROM calendar_checked ORDER BY 1", fin).trade_date.tolist()
+    prevd = dict(zip(cal[1:], cal[:-1], strict=True))
+    recs = []
+    for key, payload in ft.execute(
+        "SELECT qkey, payload FROM ft_raw WHERE task='stklimit' AND qkey BETWEEN ? AND ?",
+        (START.replace("-", ""), END.replace("-", "")),
+    ):
+        d = f"{key[:4]}-{key[4:6]}-{key[6:8]}"
+        pdd = prevd.get(d)
+        if pdd is None:
+            continue
+        for r in json.loads(payload):
+            if r.get("instrument_type", "stock") != "stock" or r.get("pre_close") in (None, ""):
+                continue
+            recs.append((str(r["ts_code"]), d, pdd, float(r["pre_close"])))
+    f = pd.DataFrame(recs, columns=["symbol", "d", "trade_date", "ft_pre"]).drop_duplicates(
+        ["symbol", "d"]
+    )
+    h = pd.read_sql("SELECT symbol, substr(trade_date,1,10) d FROM sina_hfq", xc)
+    ca = sqlite3.connect(f"file:{ST / 'corporate_actions.sqlite'}?mode=ro", uri=True)
+    ev = pd.read_sql("SELECT symbol, ex_date d FROM corporate_action_events", ca)
+    exd = set(zip(h.symbol.str[:6], h.d, strict=True)) | set(
+        zip(ev.symbol.str[:6], ev.d, strict=True)
+    )
+    px = pd.read_sql(
+        "SELECT rowid rid, symbol, trade_date, close FROM bars_checked WHERE verdict='confirmed'",
+        fin,
+    )
+    m = f.merge(px, on=["symbol", "trade_date"], how="inner")
+    m["is_ex"] = [(a[:6], b) in exd for a, b in zip(m.symbol, m.d, strict=True)]
+    m["diff"] = (m.close - m.ft_pre).abs()
+    cmp_ = m[~m.is_ex]
+    bad = cmp_[cmp_["diff"] > 0.006]
+    if len(bad):
+        fin.executemany(
+            "UPDATE bars_checked SET verdict='conflict_third' WHERE rowid=?",
+            [(int(x),) for x in bad.rid],
+        )
+        fin.commit()
+    pd.DataFrame(bad[["symbol", "trade_date", "close", "ft_pre"]]).to_sql(
+        "third_conflicts", fin, if_exists="replace", index=False
+    )
+    return {
+        "ft_records": len(f),
+        "overlap_confirmed": len(m),
+        "skipped_ex_date": int(m.is_ex.sum()),
+        "compared": len(cmp_),
+        "agree": int((cmp_["diff"] <= 0.006).sum()),
+        "conflict_third": len(bad),
+        "ft_without_confirmed_prev": len(f) - len(m),
+        "sample": bad.head(10)[["symbol", "trade_date", "close", "ft_pre"]].values.tolist(),
+    }
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--stages", default="daily,calendar,factor")
+    p.add_argument("--stages", default="daily,calendar,third,factor")
     p.add_argument(
         "--report",
         type=Path,
@@ -197,6 +259,7 @@ def main(argv=None) -> int:
         rep[s] = {
             "daily": lambda: stage_daily(xc, fin),
             "calendar": lambda: stage_calendar_index(idx, fin),
+            "third": lambda: stage_third(xc, fin),
             "factor": lambda: stage_factor(xc, fin),
         }[s]()
         a.report.write_text(json.dumps(rep, ensure_ascii=False, indent=2, default=str))

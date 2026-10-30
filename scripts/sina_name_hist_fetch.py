@@ -21,17 +21,29 @@ MAIN = ROOT / "proj" / "data" / "quant_system.db"
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sleep", type=float, default=2.0)
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="主库 stock_basic 全部代码（含已退市，供 2010~2023 段 ST 复核）",
+    )
     args = parser.parse_args()
+    import signal
+    import socket
+
+    def _alarm(signum, frame):
+        raise TimeoutError("hard timeout 90s")
+
+    signal.signal(signal.SIGALRM, _alarm)
+    socket.setdefaulttimeout(60)  # akshare 请求无超时，防卡死
     import akshare as ak
 
     main_db = sqlite3.connect(f"file:{MAIN}?mode=ro", uri=True)
-    symbols = [
-        r[0]
-        for r in main_db.execute(
-            "SELECT DISTINCT symbol FROM universe_daily WHERE st_known=0 OR halt_known=0 "
-            "ORDER BY symbol"
-        )
-    ]
+    sql = (
+        "SELECT DISTINCT substr(symbol,1,6) FROM stock_basic ORDER BY 1"
+        if args.all
+        else "SELECT DISTINCT symbol FROM universe_daily WHERE st_known=0 OR halt_known=0 ORDER BY symbol"
+    )
+    symbols = [r[0] for r in main_db.execute(sql)]
     main_db.close()
     con = sqlite3.connect(STAGING)
     con.execute(
@@ -45,12 +57,15 @@ def main() -> None:
         if symbol in done:
             continue
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        signal.alarm(90)  # 单只硬超时：socket 超时对慢速流无效，曾卡死 18 分钟
         try:
             frame = ak.stock_info_change_name(symbol=symbol)
             names = [] if frame is None or frame.empty else [str(x) for x in frame["name"]]
             status, note = ("ok" if names else "empty"), ""
         except Exception as exc:  # noqa: BLE001 - 记录失败，不猜测
             names, status, note = [], "failed", f"{type(exc).__name__}: {str(exc)[:160]}"
+        finally:
+            signal.alarm(0)
         con.execute(
             "INSERT OR REPLACE INTO name_hist VALUES(?,?,?,?,?)",
             (symbol, status, json.dumps(names, ensure_ascii=False), note, stamp),

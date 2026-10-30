@@ -12,6 +12,8 @@
   rulefix     既有 is_st=1 却标 MAIN 规则的行改为 MAIN_ST
   limits      daily_price_limits（昨收两源 + 规则 = ftshare）及 daily_bars.pct_change（仅空值）
   codes       证券代码变更（只写 CONFIRMED）
+  universe2010 2010~2023-10-08 universe_daily（成员=stock_basic 上市/退市日；ST=ftshare 区间与新浪曾用名一致；
+              停牌=两源日线且量>0 → 未停牌，两源均无日线且 ftshare 全天停牌名单 → 停牌；其余标未知）
   limitpool   涨停池（ftshare 涨停 + 两源收盘=确认涨停价）；封板时间/炸板次数仅在与东财一致时写
 """
 
@@ -508,6 +510,224 @@ def step_limitpool(db, rep):
     }
 
 
+SRC_UNIVERSE2010 = "round2_hist2010_xcheck_v1"
+NAMES_DB = "name_hist.sqlite"
+
+
+def _risky_name(name: str) -> bool:
+    text = str(name).strip().upper().replace("＊", "*")
+    return "ST" in text or "退" in text or text.startswith("PT")
+
+
+def _iso8(value) -> str | None:
+    if value in (None, "", 0):
+        return None
+    text = str(value)
+    return f"{text[:4]}-{text[4:6]}-{text[6:8]}" if text.isdigit() else text[:10]
+
+
+def _base_name(name: str) -> str:
+    """去掉现名中的 ST 前缀（与第一轮 backfill_load.ST_PREFIX 相同；保留 S 股前缀）。"""
+    import re
+
+    pat = re.compile(r"^(S\*ST|\*ST|SST|ST|退市整理|\*ST)\s*", re.IGNORECASE)
+    return pat.sub("", (name or "").strip().replace("＊", "*"))
+
+
+def step_universe2010(db, rep):
+    """2010~2023-10-08 的 universe_daily（新来源标签，可重跑：同来源 upsert）。
+
+    规则同 universe_recheck（两源一致才算已知），ST 与停牌分别判定，未知就标未知，不猜。
+    """
+    from collections import defaultdict
+    from datetime import date
+
+    from quant_system.data.universe_backfill import write_historical_universe_days
+
+    fin = ro("hist2010_final.sqlite")
+    days = pd.read_sql(
+        "SELECT trade_date FROM calendar_checked ORDER BY 1", fin
+    ).trade_date.tolist()
+    con = db.connect()
+    other = {
+        r[0]
+        for r in con.execute(
+            "SELECT DISTINCT trade_date FROM universe_daily WHERE trade_date<=? AND source<>?",
+            (days[-1], SRC_UNIVERSE2010),
+        )
+    }
+    days = [d for d in days if d not in other]
+    sb = pd.read_sql(
+        "SELECT substr(symbol,1,6) code, exchange, name, list_date, delist_date FROM stock_basic",
+        con,
+    )
+    sb = sb[[is_a_share(c, e) for c, e in zip(sb.code, sb.exchange, strict=True)]]
+    sb = sb.drop_duplicates("code")
+    members = [
+        {
+            "symbol": r.code,
+            "name": _base_name(r.name),
+            "list_date": None if pd.isna(r.list_date) else str(r.list_date)[:10],
+            "delist_date": None if pd.isna(r.delist_date) else str(r.delist_date)[:10],
+        }
+        for r in sb.itertuples()
+    ]
+    # ST 来源 A：ftshare 区间（全部批次 ok 才能把「无区间」解读为「从未 ST」）
+    ft = ro("ftshare.sqlite")
+    ok_b, all_b = ft.execute(
+        "SELECT SUM(status='ok'), COUNT(*) FROM fetch_log WHERE task='st'"
+    ).fetchone()
+    if not all_b or ok_b != all_b:
+        raise RuntimeError(f"ftshare st 未全部成功：{ok_b}/{all_b}")
+    spans: dict[str, list] = defaultdict(list)
+    for (payload,) in ft.execute("SELECT payload FROM ft_raw WHERE task='st'"):
+        for rec in json.loads(payload):
+            spans[str(rec["symbol"])[:6]].append(
+                (_iso8(rec.get("start_date")), _iso8(rec.get("end_date")))
+            )
+    # 停牌来源：ftshare 全天停牌名单（只用 fetch_log ok 且名单非空的交易日；早年空名单=无覆盖，不当作「无停牌」）
+    ok_days = {
+        _iso8(k)
+        for (k,) in ft.execute("SELECT qkey FROM fetch_log WHERE task='susp' AND status='ok'")
+    }
+    full_susp: set = set()
+    for key, payload in ft.execute("SELECT qkey,payload FROM ft_raw WHERE task='susp'"):
+        if _iso8(key) not in ok_days:
+            continue
+        for rec in json.loads(payload):
+            if rec.get("suspension_type") == "full-day":
+                full_susp.add((str(rec["symbol"])[:6], _iso8(key)))
+    # ST 来源 B：新浪曾用名（只用 status=ok）
+    hist = {}
+    for sym, status, nj in ro(NAMES_DB).execute("SELECT symbol,status,names_json FROM name_hist"):
+        if status == "ok":
+            hist[sym[:6]] = any(_risky_name(n) for n in json.loads(nj))
+    raw = ro("hist2010.sqlite")
+    cols = [
+        "trade_date",
+        "symbol",
+        "is_listed",
+        "is_tradable",
+        "is_st",
+        "is_suspended",
+        "st_known",
+        "halt_known",
+        "board",
+        "list_date",
+        "delist_date",
+        "limit_rule_version",
+        "source",
+        "effective_at",
+        "fetched_at",
+    ]
+    st = defaultdict(int)
+    by_year = defaultdict(list)
+    for d in days:
+        by_year[d[:4]].append(d)
+    for y, ydays in sorted(by_year.items()):
+        s, e = ydays[0], ydays[-1]
+        conf = pd.read_sql(
+            "SELECT symbol, trade_date FROM bars_checked WHERE verdict='confirmed' AND volume>0 "
+            "AND trade_date BETWEEN ? AND ?",
+            fin,
+            params=(s, e),
+        )
+        conf_set = set(zip(conf.symbol.str[:6], conf.trade_date, strict=True))
+        anyb = set()
+        for t in ("sina_daily", "tx_daily"):
+            for sym, td in raw.execute(
+                f"SELECT symbol, trade_date FROM {t} WHERE trade_date BETWEEN ? AND ?", (s, e)
+            ):
+                anyb.add((sym[:6], td))
+        for td in ydays:
+            dd = date.fromisoformat(td)
+            status, partial, mem = {}, [], []
+            for m in members:
+                code = m["symbol"]
+                ld, xd = m["list_date"], m["delist_date"]
+                if (ld and ld > td) or (xd and xd <= td):
+                    continue
+                sp = spans.get(code, [])
+                h = hist.get(code)
+                if not sp and h is False:
+                    st_k, st_v, st_tag = 1, 0, "ST_NEG_FT_SINA"
+                elif h is True and any(a and a < td and (b is None or td < b) for a, b in sp):
+                    st_k, st_v, st_tag = 1, 1, "ST_POS_FT_SINA"
+                else:
+                    st_k, st_v, st_tag = 0, 0, None
+                    st[
+                        "st_unknown_" + ("sina_missing" if h is None else "disagree_or_boundary")
+                    ] += 1
+                key = (code, td)
+                if key in conf_set:
+                    h_k, h_v, h_tag = 1, 0, "HALT_BAR_TWO_SOURCE"
+                elif key not in anyb and key in full_susp:
+                    h_k, h_v, h_tag = 1, 1, "HALT_FT_SUSP_NO_BAR"
+                else:
+                    h_k, h_v, h_tag = 0, 0, None
+                    st["halt_unknown"] += 1
+                mem.append({**m, "name": ("*ST" if st_k and st_v else "") + m["name"]})
+                if st_k and h_k:
+                    status[(code, td)] = {"is_st": st_v, "is_suspended": h_v}
+                elif st_k or h_k:
+                    partial.append((code, st_k, st_v, st_tag, h_k, h_v, h_tag))
+                st["st_pos" if st_k and st_v else ("st_neg" if st_k else "st_unk")] += 1
+                st["halt_susp" if h_k and h_v else ("halt_open" if h_k else "halt_unk")] += 1
+            res = write_historical_universe_days(
+                db,
+                trade_dates=[dd],
+                membership_rows=mem,
+                daily_status=status,
+                source=SRC_UNIVERSE2010,
+            )
+            st["rows_written"] += res["universe_rows"]
+            st["rows_full_status"] += len(status)
+            upd = []
+            for code, st_k, st_v, st_tag, h_k, h_v, h_tag in partial:
+                r = con.execute(
+                    f"SELECT {','.join(cols)}, reason_codes_json, id FROM universe_daily "
+                    "WHERE trade_date=? AND symbol=? AND source=?",
+                    (td, code, SRC_UNIVERSE2010),
+                ).fetchone()
+                row = dict(zip(cols + ["reason_codes_json", "id"], r, strict=True))
+                reasons = json.loads(row["reason_codes_json"] or "[]")
+                if st_k:
+                    row.update(is_st=st_v, st_known=1)
+                    reasons = [x for x in reasons if x != "HISTORICAL_ST_UNKNOWN"] + [st_tag]
+                if h_k:
+                    row.update(
+                        is_suspended=h_v,
+                        halt_known=1,
+                        is_tradable=int(bool(row["is_listed"]) and not h_v),
+                    )
+                    reasons = [x for x in reasons if x != "HISTORICAL_HALT_UNKNOWN"] + [h_tag]
+                payload = {k: row[k] for k in cols}
+                upd.append(
+                    (
+                        row["is_tradable"],
+                        row["is_st"],
+                        row["is_suspended"],
+                        row["st_known"],
+                        row["halt_known"],
+                        record_hash(payload),
+                        json.dumps(reasons, ensure_ascii=False),
+                        row["id"],
+                    )
+                )
+            db.executemany(
+                "UPDATE universe_daily SET is_tradable=?,is_st=?,is_suspended=?,st_known=?,halt_known=?,"
+                "record_hash=?,reason_codes_json=? WHERE id=?",
+                upd,
+            )
+            st["rows_partial_status"] += len(upd)
+        print("universe2010", y, dict(st), flush=True)
+    st["days"] = len(days)
+    st["days_skipped_other_source"] = len(other)
+    st["name_hist_ok_symbols"] = len(hist)
+    st["source"] = SRC_UNIVERSE2010
+    rep["universe2010"] = dict(st)
+
+
 STEPS = {
     "migrate": step_migrate,
     "calendar": step_calendar,
@@ -520,6 +740,7 @@ STEPS = {
     "limits": step_limits,
     "codes": step_codes,
     "limitpool": step_limitpool,
+    "universe2010": step_universe2010,
 }
 
 
