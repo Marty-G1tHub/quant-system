@@ -100,13 +100,10 @@ class DataSettings(BaseModel):
 
 
 class StrategyWeightsSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    market: Annotated[float, Field(ge=0)]
-    trend: Annotated[float, Field(ge=0)]
-    price_action: Annotated[float, Field(ge=0)]
-    liquidity: Annotated[float, Field(ge=0)]
-    sector: Annotated[float, Field(ge=0)]
-    quality: Annotated[float, Field(ge=0)]
+    """权重按策略自定义；未知键允许保留，便于多策略并存。"""
+    model_config = ConfigDict(extra="allow")
+    market: Annotated[float, Field(ge=0)] = 0.0
+    quality: Annotated[float, Field(ge=0)] = 0.0
 
 
 class PositionSettings(BaseModel):
@@ -132,7 +129,7 @@ class PositionSettings(BaseModel):
 class StrategySettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1)
-    mode: Literal["realtime", "daily_proxy"]
+    mode: Literal["realtime", "daily_proxy", "research"]
     daily_proxy: bool
     max_candidates: Annotated[int, Field(gt=0)]
     minimum_score: Annotated[float, Field(ge=0, le=100)]
@@ -142,9 +139,22 @@ class StrategySettings(BaseModel):
     minimum_listing_days: Annotated[int, Field(ge=0)]
     backtest_warmup_trading_days: Annotated[int, Field(ge=20, le=500)] = 120
     minimum_amount: Annotated[float, Field(ge=0)]
-    near_limit_ratio: Annotated[float, Field(gt=0, le=1)]
-    one_word_max_turnover: Annotated[float, Field(ge=0)]
-    max_consecutive_limit_ups: Annotated[int, Field(ge=0)]
+    # 涨停接力专用（筹码承接策略可忽略）
+    near_limit_ratio: Annotated[float, Field(gt=0, le=1)] = 0.985
+    one_word_max_turnover: Annotated[float, Field(ge=0)] = 0.5
+    max_consecutive_limit_ups: Annotated[int, Field(ge=0)] = 5
+    # 筹码承接专用（涨停接力可忽略）
+    min_return_60d: float = -0.25
+    max_amplitude_10d: Annotated[float, Field(gt=0)] = 0.18
+    min_chip_loss_ratio: Annotated[float, Field(ge=0, le=1)] = 0.55
+    max_abs_dist_to_peak: Annotated[float, Field(ge=0)] = 0.08
+    max_vwap_flat_std: Annotated[float, Field(ge=0)] = 0.02
+    min_close_vs_open: Annotated[float, Field(gt=0, le=1.5)] = 0.995
+    support_cost_haircut: Annotated[float, Field(gt=0, le=1)] = 0.98
+    max_intraday_break_support: Annotated[float, Field(gt=0, le=1)] = 0.97
+    min_tail_volume_ratio: Annotated[float, Field(ge=0)] = 0.8
+    tail_start_hour: Annotated[int, Field(ge=0, le=23)] = 14
+    tail_start_minute: Annotated[int, Field(ge=0, le=59)] = 30
     weights: StrategyWeightsSettings
     position: PositionSettings
 
@@ -480,6 +490,10 @@ def load_settings(root: Path | None = None, overrides: dict[str, Any] | None = N
         "trading_rules",
     )
     raw = {name: _read_yaml(project_root / "config" / f"{name}.yaml") for name in names}
+    strategy_id = str(raw.get("app", {}).get("strategy_id") or "")
+    chip_path = project_root / "config" / "strategy_chip_absorption.yaml"
+    if strategy_id == "chip_absorption_tail_v1" and chip_path.is_file():
+        raw["strategy"] = _read_yaml(chip_path)
     live_env = os.getenv("QUANT_LIVE_TRADING")
     if live_env is not None:
         normalized = live_env.strip().lower()

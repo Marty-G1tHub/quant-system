@@ -1,0 +1,41 @@
+# 底部筹码承接 + 尾盘确认（订单流思路代理版）
+# 与 strategy.yaml 的涨停接力并行；默认不替换主策略。
+name: chip_absorption_tail_v1
+mode: research
+daily_proxy: true
+max_candidates: 3
+minimum_score: 55.0
+exclude_bse: true
+exclude_st: true
+minimum_listing_days: 60
+minimum_amount: 80000000.0
+# 结构：60 日跌幅至少 -25%，近 10 日振幅不超过 18%
+min_return_60d: -0.25
+max_amplitude_10d: 0.18
+# 筹码：套牢比例 ≥55%，现价距峰值不超过 8%
+min_chip_loss_ratio: 0.55
+max_abs_dist_to_peak: 0.08
+# VWAP 走平：近 5 日 VWAP 变化标准差上限
+max_vwap_flat_std: 0.02
+min_close_vs_open: 0.995
+support_cost_haircut: 0.98
+max_intraday_break_support: 0.97
+min_tail_volume_ratio: 0.8
+tail_start_hour: 14
+tail_start_minute: 30
+weights:
+  market: 10.0
+  structure: 20.0
+  chips: 25.0
+  equilibrium: 20.0
+  tail: 15.0
+  quality: 10.0
+position:
+  allocation_mode: RANK_PRIORITY
+  max_holdings: 3
+  per_symbol_target: 0.25
+  per_symbol_absolute_max: 0.30
+  max_total_exposure: 0.75
+  min_cash_ratio: 0.25
+  neutral_multiplier: 0.50
+  risk_off_multiplier: 0.0

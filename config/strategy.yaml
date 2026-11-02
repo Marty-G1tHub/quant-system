@@ -1,3 +1,4 @@
+# 当前默认：尾盘涨停接力。切换筹码承接：把 app.yaml 的 strategy_id 改为 chip_absorption_tail_v1
 name: tail_limit_relay_v1
 mode: realtime
 daily_proxy: false

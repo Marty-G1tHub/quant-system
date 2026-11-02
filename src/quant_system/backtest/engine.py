@@ -33,7 +33,8 @@ from quant_system.strategy.position_allocator import (
     PositionAllocator,
 )
 from quant_system.strategy.st_rule import classify_row
-from quant_system.strategy.tail_limit import Candidate, TailLimitStrategy
+from quant_system.strategy.registry import build_strategy
+from quant_system.strategy.tail_limit import Candidate
 from quant_system.strategy.trading_rules import PriceLimitRule, limit_prices, price_limit_rule
 
 DEFAULT_STRATEGY: dict[str, Any] = {
@@ -138,7 +139,7 @@ def run_daily_proxy_backtest(
     risk_settings = {**DEFAULT_RISK, **(risk_config or {})}
     broker_settings = {**DEFAULT_BROKER, **(broker_config or {})}
     features = _prepare_features(bars, strategy_settings.get("trading_rules"))
-    strategy = TailLimitStrategy(strategy_settings)
+    strategy = build_strategy(strategy_settings)
     exclude_st = bool(strategy_settings.get("exclude_st", True))
     pit = PitUniverse.from_frame(universe) if universe is not None else None
     actions = index_actions(corporate_actions or [])

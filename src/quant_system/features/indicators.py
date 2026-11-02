@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quant_system.data.normalize import normalize_volume_to_shares
+from quant_system.features.chip_proxy import compute_chip_features
 from quant_system.strategy.trading_rules import limit_prices, price_limit_rule
 
 
@@ -140,4 +141,6 @@ def compute_features(
         frame["consecutive_limit_ups"] = consecutive_limit_ups(limit_hits)
         frame["days_since_limit_up"] = days_since_limit_up(limit_hits)
         chunks.append(frame)
-    return pd.concat(chunks, ignore_index=True) if chunks else bars.copy()
+    base = pd.concat(chunks, ignore_index=True) if chunks else bars.copy()
+    # 追加筹码/VWAP 代理特征（两策略共用；缺数据保持 NaN，不插值）
+    return compute_chip_features(base)

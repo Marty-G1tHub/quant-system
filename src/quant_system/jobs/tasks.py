@@ -46,7 +46,7 @@ from quant_system.strategy.position_allocator import (
     AllocationMode,
     PositionAllocator,
 )
-from quant_system.strategy.tail_limit import TailLimitStrategy
+from quant_system.strategy.registry import build_strategy
 
 
 def init_db(context: AppContext) -> dict[str, Any]:
@@ -1508,7 +1508,7 @@ def generate_signals(
         "max_candidates": min(int(context.settings.strategy["max_candidates"]), available_slots),
         "trading_rules": context.settings.trading_rules,
     }
-    candidates = TailLimitStrategy(strategy_config).select(
+    candidates = build_strategy(strategy_config).select(
         selected_snapshots,
         latest,
         regime_result.regime,

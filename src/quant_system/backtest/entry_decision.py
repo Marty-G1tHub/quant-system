@@ -30,7 +30,8 @@ from quant_system.strategy.position_allocator import (
     AllocationMode,
     PositionAllocator,
 )
-from quant_system.strategy.tail_limit import Candidate, TailLimitStrategy
+from quant_system.strategy.registry import build_strategy
+from quant_system.strategy.tail_limit import Candidate
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -280,7 +281,7 @@ def decide_tail_limit_orders(
 
     config = dict(strategy_config)
     position_settings = dict(config.get("position") or {})
-    strategy = TailLimitStrategy(config)
+    strategy = build_strategy(config)
     candidates = strategy.select(
         working,
         features,
