@@ -2,7 +2,7 @@
 
 ## 1. 假设
 
-- Windows 10/11；Python 3.12–3.13；任务仅在配置窗口启动  
+- Linux 或 Windows 10/11；Python 3.12–3.13；任务仅在配置窗口启动  
 - **腾讯**：带源端时间戳的盘中/指数/全市场  
 - **BaoStock**：基础、行业、日历、历史日线备用  
 - **AKShare**：涨停池/增强/备用；全市场快照无可靠源端时间 → 盘外拒绝冒充实时  
@@ -12,7 +12,7 @@
 
 ```text
 公开接口 → ProviderManager（限速/超时隔离）→ 标准化/质量门 → SQLite/WAL
-  → 大盘分析 / Copilot(只读) → 特征 → Regime → TailLimit → Allocator
+  → 大盘分析 / Copilot(只读) → 特征 → Regime → Strategy（默认 TailLimit，可切换筹码承接）→ Allocator
   → 风控 → Broker → 订单状态机 → 对账/报告/备份
 ```
 
@@ -60,14 +60,18 @@
 | `backtest` | 代理、模式、成交、覆盖门 | 隐式降级 |
 | `reporting` / `monitoring` / `web` / `cli` | 报告/Doctor/看板/CLI | 非 Paper 交易 |
 
+策略由 `config/app.yaml` 的 `strategy_id` 选择：默认 `tail_limit_relay_v1`，可选 `chip_absorption_tail_v1`（尚未回测）。未知 id 直接报错。
+
 日线代理时序：**D 收盘后信号 → D+1 开盘买 → 最早 D+2 开盘卖**。
 
 行业强度：BaoStock 映射 + 腾讯个股 → 本地聚合 → `sectors`（`tencent_local_aggregate`，非官方指数）。
 
 ## 5. 数据库
 
-- Schema 以 `migrations/` 为准（001–**011**）  
+- Schema 以 `migrations/` 为准（001–**014**）  
+- 主库文件在本地 `data/quant_system.db`，**不进入 Git**。冻结前盘点：51 张表；日线等覆盖 2010-01-04～2026-10-27（`daily_bars` 约 1,402 万行）；`minute_bars` 为空。  
 - 行情 UPSERT；信号/订单/成交/风控/任务追加或状态更新，不先删后建  
+- 补数只写两源一致的真实数据，禁止插值；写主库前干跑 + 备份 + sha256 + integrity_check  
 
 | Ver | 主题 |
 |---|---|
@@ -76,15 +80,19 @@
 | 006–008 | 回测 runs / 订单事件 / 退出计划 |
 | 009–010 | 分钟回放校验 / 分钟暂存 |
 | 011 | PIT：`universe_daily` / `corporate_action_bases` / `sector_membership_history` |
+| 012 | 公司行为事件 `corporate_action_events` 与模拟盘入账台账 |
+| 013 | 涨跌停价 `daily_price_limits` |
+| 014 | 证券代码变更 `security_code_changes` |
 
 | 表/主题 | 要点 |
 |---|---|
-| `daily_bars` | 成交与涨跌停：`raw_price=1` |
+| `daily_bars` | 成交与涨跌停：`raw_price=1`；两源交叉入库 |
 | `intraday_snapshots` | `event_time`/`fetched_at` 新鲜度 |
 | `signals`/`orders`/`trades` | 意图 / 状态机 / 不可变成交 |
 | `positions.sellable_quantity` | T+1 |
-| `minute_bar_staging` → `minute_bars` | RAW → VALID（晋级后） |
-| `universe_daily` 等 | PIT 成员/ST/停牌/公司行动/行业区间 |
+| `minute_bar_staging` → `minute_bars` | RAW → VALID（晋级后）；当前生产表为空 |
+| `universe_daily` 等 | PIT 成员/ST/停牌/公司行动/行业区间（已随日线延伸至 2010） |
+| `daily_price_limits` / `security_code_changes` | 涨跌停价与代码变更（013/014） |
 
 ## 6. 分钟晋级
 

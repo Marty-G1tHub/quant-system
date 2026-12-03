@@ -2,6 +2,8 @@
 
 **包 `0.3.10` · 开发轨 `0.4.0-dev` · 默认 Paper · 非投资建议**
 
+新 Agent / 协作者先读仓库根目录 [AGENTS.md](../AGENTS.md)（冻结状态、分支、仓库边界、红线、双策略、Linux/Windows 命令）。现行默认分支：`grokbot/improve-0.4`。
+
 ## 必读
 
 | # | 文档 | 内容 |
@@ -28,4 +30,4 @@
 | 接口字段实测 | **追加** `API_VERIFICATION.md` |
 | 版本 / 0.4 阶段 | `ROADMAP.md` + `CHANGELOG.md` |
 
-原则：docs 只保留上表 7 份 + 本索引；审计证据不覆盖抹除；未达标前禁止写“稳定盈利 / 实盘就绪 / INTRADAY 生产可用”；快照数字标注日期并以本机当次命令为准。
+原则：docs 必读仍为上表 7 份 + 本索引；研究材料放在 `docs/research/`（如筹码策略说明）；审计证据只追加不抹除（含 `reports/audit/incr_20261105/` 与 v0.4.0-dev 补数过程稿）。未达标前禁止写“稳定盈利 / 实盘就绪 / INTRADAY 生产可用”；快照数字标注日期并以本机当次命令为准。仓库根 `AGENTS.md` 为 Agent 入口，变更时与 SYSTEM / CHANGELOG 同步。

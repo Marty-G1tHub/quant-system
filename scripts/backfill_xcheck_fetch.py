@@ -21,12 +21,18 @@ from pathlib import Path
 
 import requests
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import staging_dir  # noqa: E402
+
 warnings.filterwarnings("ignore")
 UA = {"User-Agent": "Mozilla/5.0"}
 TX = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
 SINA_JSON = "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
-FT_DB = Path("/workspace/stock-bot/staging/ft_backfill.sqlite")
-DB = Path("/workspace/stock-bot/staging/xcheck.sqlite")
+FT_DB = staging_dir() / "ft_backfill.sqlite"
+DB = staging_dir() / "xcheck.sqlite"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tx_daily(symbol TEXT, trade_date TEXT, open REAL, close REAL, high REAL, low REAL,

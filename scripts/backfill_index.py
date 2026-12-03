@@ -17,13 +17,19 @@ from pathlib import Path
 
 import requests
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import staging_dir  # noqa: E402
+
 warnings.filterwarnings("ignore")
 INDEXES = {  # 项目内 5 个 + 3 个常用基准；键=ftshare 代码
     "000001.SH": "sh000001", "000300.SH": "sh000300", "000852.SH": "sh000852",
     "399001.SZ": "sz399001", "399006.SZ": "sz399006",
     "000905.SH": "sh000905", "000016.SH": "sh000016", "000688.SH": "sh000688",
 }
-DB = Path("/workspace/stock-bot/staging/xcheck.sqlite")
+DB = staging_dir() / "xcheck.sqlite"
 UA = {"User-Agent": "Mozilla/5.0"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS idx_sina(code TEXT, trade_date TEXT, open REAL, high REAL, low REAL, close REAL, volume REAL, PRIMARY KEY(code,trade_date));

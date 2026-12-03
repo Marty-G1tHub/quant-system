@@ -9,6 +9,12 @@ import sqlite3
 import sys
 from pathlib import Path
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import backups_dir  # noqa: E402
+
 
 def sha256_file(p: Path) -> str:
     h = hashlib.sha256()
@@ -39,7 +45,7 @@ def backup(src: Path, out_dir: Path, tag: str = "") -> tuple[Path, str]:
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--src", type=Path, default=Path("data/quant_system.db"))
-    p.add_argument("--out", type=Path, default=Path("/workspace/stock-bot/backups"))
+    p.add_argument("--out", type=Path, default=backups_dir())
     p.add_argument("--tag", default="")
     a = p.parse_args(argv)
     dst, digest = backup(a.src, a.out, a.tag)

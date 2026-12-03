@@ -17,6 +17,12 @@ from pathlib import Path
 
 import pandas as pd
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import logs_dir  # noqa: E402
+
 from quant_system.data.normalize import normalize_volume_to_shares, volume_unit_mismatch_mask
 
 ST_REFORM_DATE = "2026-07-06"
@@ -78,7 +84,7 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--db", type=Path, default=Path("data/quant_system.db"))
     p.add_argument("--apply", action="store_true")
-    p.add_argument("--out", type=Path, default=Path("/workspace/stock-bot/logs/cleanup_volume_detail.json"))
+    p.add_argument("--out", type=Path, default=logs_dir() / "cleanup_volume_detail.json")
     a = p.parse_args(argv)
     con = sqlite3.connect(a.db, timeout=60)
     con.execute("PRAGMA busy_timeout=60000")

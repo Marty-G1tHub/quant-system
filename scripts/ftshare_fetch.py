@@ -20,11 +20,20 @@ import sys
 import time
 from pathlib import Path
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import (  # noqa: E402
+    default_main_db,
+    staging_dir,
+)
+
 sys.path.insert(0, str(Path(__file__).parent))
 from ftshare_client import FtClient, QuotaExhausted  # noqa: E402
 
-DB = Path("/workspace/stock-bot/staging/ftshare.sqlite")
-MAIN = Path("/workspace/stock-bot/proj/data/quant_system.db")
+DB = staging_dir() / "ftshare.sqlite"
+MAIN = default_main_db()
 D = "api/v1/market/data/"
 ALL_TASKS = "st,codechg,bse,sw,div,limitlist,susp,stklimit"
 

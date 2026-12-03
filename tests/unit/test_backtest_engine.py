@@ -57,6 +57,7 @@ def _bars(*, next_open_at_limit: bool = False) -> pd.DataFrame:
 
 def _strategy() -> dict[str, object]:
     return {
+        "name": "tail_limit_relay_v1",
         "minimum_score": 0.0,
         "minimum_listing_days": 20,
         "minimum_amount": 1.0,

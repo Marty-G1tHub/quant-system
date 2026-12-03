@@ -2,6 +2,15 @@
 
 ## Unreleased - 0.4.0 development
 
+### 2026-11～12 第二轮历史、双策略与仓库迁移（分支 grokbot/improve-0.4）
+- **第二轮 hist2010 / universe2010**：在第一轮（约 2023-10-09～2026-10-27）之后，将日线、股票池、指数等主体覆盖延伸至 **2010-01-04～2026-10-27**。ST=ftshare 区间与新浪曾用名一致，停牌=两源日线或 ftshare 停牌名单，其余标未知。冻结前盘点：主库 51 表，`daily_bars` 约 1,402 万行；`minute_bars` 为空。详见 `reports/audit/v0.4.0-dev/BACKFILL_PROGRESS_2026-10.md`、`DATA_GAP_AUDIT_2026-10.md`。
+- **迁移 013 / 014**：新增 `daily_price_limits`（涨跌停价）与 `security_code_changes`（代码变更）；与既有 012 公司行为一起，schema 现为 **001–014**。
+- **双策略**：在默认 `tail_limit_relay_v1` 旁增加 `chip_absorption_tail_v1`（`config/app.yaml` 的 `strategy_id` 切换，配置 `config/strategy_chip_absorption.yaml`）。研究说明见 `docs/research/CHIP_ABSORPTION_TAIL_2026-11-02.md`。**尚未回测**。
+- **incr_20261105 未完成**：2026-11-05 尝试把主库从 2026-10-28 补到当时已收盘日，validate 干跑后中断，主库仍停在 2026-10-27。状态与脚本见 `reports/audit/incr_20261105/STATUS.md`、`scripts/incr_20261105/`。其后项目冻结，未获明确恢复前不做补数/回测/策略实盘改动。
+- **测试夹具**：`tests/unit/test_backtest_engine.py` 的 `_strategy()` 补上 `name: tail_limit_relay_v1`，与双策略注册表（未知名称不静默回退）对齐；不改策略计算逻辑。
+- **2026-12-03 迁入 GitHub 私有仓库 `Marty-G1tHub/quant-system`**：新增 [AGENTS.md](AGENTS.md)；同步 README / SYSTEM / ARCHITECTURE / 本 Changelog；脚本默认路径改为 `QUANT_WORKSPACE_ROOT`（未设置时为仓库上一级，本机兼容原 `/workspace/stock-bot` 布局）；收拢交接文档与增量脚本副本。主库、staging、备份、venv、密钥仍不入库。默认分支 `grokbot/improve-0.4`，`master` 保留为 0.3.10 基线。
+
+
 ### 2026-10 对标改进（分支 grokbot/improve-0.4，详见 reports/audit/v0.4.0-dev/RESEARCH_AND_CHANGES_2026-10.md）
 - **规则修正**：主板 ST 涨跌幅自 2026-07-06 起由 5% 改为 10%（上证发〔2026〕41号，可配置 `main_st_ratio_after_reform` / `main_st_reform_date`）；689 开头的科创板 CDR 归入科创板 20%；ST 识别改为名称前缀匹配，避免名称含 ST 字样的误判。
 - **成交量单位**：腾讯行情主板/创业板为"手"、科创板为"股"，统一换算为"股"；新增 `normalize_volume_to_shares` 自校准（amount/(volume×price)≈100 判为手）与只读体检 `scripts/audit_daily_bars.py`。历史 18,050 行"手"口径行已于 2026-10-28 写库前备份后迁移为"股"（复跑 0 行）。

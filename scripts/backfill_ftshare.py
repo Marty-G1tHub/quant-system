@@ -21,9 +21,15 @@ from pathlib import Path
 
 import requests
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import staging_dir  # noqa: E402
+
 BASE = "https://market.ft.tech/gateway/api/v1/market/data"
 UA = "Mozilla/5.0 (quant-system data-backfill; polite, serial)"
-DEFAULT_DB = Path("/workspace/stock-bot/staging/ft_backfill.sqlite")
+DEFAULT_DB = staging_dir() / "ft_backfill.sqlite"
 MIN_INTERVAL = 0.6
 
 SCHEMA = """
@@ -191,7 +197,7 @@ def cmd_adj(a):
 def _symbols_from_daily(con) -> list[str]:
     """ft 快照代码 ∪ 交易所名单（在市 + 窗口内退市），保证包含窗口内退市股。"""
     out = {r[0] for r in con.execute("SELECT DISTINCT trade_code FROM ft_daily")}
-    x = Path("/workspace/stock-bot/staging/xcheck.sqlite")
+    x = staging_dir() / "xcheck.sqlite"
     if x.exists():
         xc = sqlite3.connect(x)
         with contextlib.suppress(sqlite3.OperationalError):

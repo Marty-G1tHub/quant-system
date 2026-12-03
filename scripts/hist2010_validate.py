@@ -21,10 +21,19 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import (  # noqa: E402
+    logs_dir,
+    staging_dir,
+)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backfill_validate import daily_validate  # noqa: E402
 
-ST = Path("/workspace/stock-bot/staging")
+ST = staging_dir()
 START, END = "2010-01-01", "2023-10-08"
 IDX_TOL = 0.011
 
@@ -248,7 +257,7 @@ def main(argv=None) -> int:
     p.add_argument(
         "--report",
         type=Path,
-        default=Path("/workspace/stock-bot/logs/hist2010_validate_report.json"),
+        default=logs_dir() / "hist2010_validate_report.json",
     )
     a = p.parse_args(argv)
     xc = sqlite3.connect(f"file:{ST / 'hist2010.sqlite'}?mode=ro", uri=True)

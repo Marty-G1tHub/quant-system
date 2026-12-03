@@ -20,11 +20,20 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-ROOT = Path("/workspace/stock-bot")
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import (  # noqa: E402
+    default_main_db,
+    workspace_root,
+)
+
+ROOT = workspace_root()
 XC = ROOT / "staging" / "xcheck.sqlite"
 FT = ROOT / "staging" / "ft_backfill.sqlite"
 FINAL = ROOT / "staging" / "final.sqlite"
-MAIN_DB = ROOT / "proj" / "data" / "quant_system.db"
+MAIN_DB = default_main_db()
 WINDOW_START = "2023-10-01"
 PRICE_TOL = 0.005
 VOL_REL_TOL = 0.01

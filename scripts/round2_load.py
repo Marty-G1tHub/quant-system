@@ -28,12 +28,21 @@ from pathlib import Path
 
 import pandas as pd
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import (  # noqa: E402
+    logs_dir,
+    staging_dir,
+)
+
 from quant_system.clock import iso_now
 from quant_system.data.bar_audit import audit_daily_bars
 from quant_system.data.universe_pit import record_hash
 from quant_system.database import Database
 
-ST = Path("/workspace/stock-bot/staging")
+ST = staging_dir()
 MIG = Path(__file__).resolve().parents[1] / "migrations"
 SRC = {"klc": "sina_klc+tencent_xcheck_v1", "json": "sina_json+tencent_xcheck_v1"}
 SRC_INDEX = "sina+tencent_xcheck_v1"
@@ -74,7 +83,7 @@ def step_migrate(db, rep):
 
 
 def step_calendar(db, rep):
-    vr = json.loads(Path("/workspace/stock-bot/logs/hist2010_validate_report.json").read_text())
+    vr = json.loads(logs_dir() / "hist2010_validate_report.json".read_text())
     if not vr["calendar"]["calendar_confirmed"]:
         raise RuntimeError("2010~2023 交易日历未通过两源一致校验，停止")
     fin = ro("hist2010_final.sqlite")

@@ -21,13 +21,22 @@ from pathlib import Path
 
 import pandas as pd
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import (  # noqa: E402
+    logs_dir,
+    staging_dir,
+)
+
 from quant_system.clock import iso_now
 from quant_system.data.bar_audit import audit_daily_bars
 from quant_system.data.universe_backfill import write_historical_universe_days
 from quant_system.data.universe_pit import record_hash
 from quant_system.database import Database
 
-STAGING = Path("/workspace/stock-bot/staging")
+STAGING = staging_dir()
 WINDOW_START = "2023-10-09"
 SRC_BARS_JSON = "sina_json+tencent_xcheck_v1"
 SRC_BARS_KLC = "sina_klc+tencent_xcheck_v1"
@@ -260,7 +269,7 @@ def main(argv=None) -> int:
     p.add_argument("--db", type=Path, default=Path("data/quant_system.db"))
     p.add_argument("--apply", action="store_true", help="实际写库（默认仅提示：请对 --db 的副本运行以干跑）")
     p.add_argument("--steps", default="calendar,basic,bars,index,factors,universe")
-    p.add_argument("--report", type=Path, default=Path("/workspace/stock-bot/logs/backfill_load_report.json"))
+    p.add_argument("--report", type=Path, default=logs_dir() / "backfill_load_report.json")
     a = p.parse_args(argv)
     if not a.apply:
         print("干跑模式：请把 --db 指向数据库副本并加 --apply；对生产库必须先备份再 --apply。", file=sys.stderr)

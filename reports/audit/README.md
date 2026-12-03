@@ -13,7 +13,8 @@
 | [v0.2/](v0.2/) | 0.2.0 技术审计证据 |
 | [v0.3/](v0.3/) | 0.3 大盘/盘后能力验收与计划全文归档 |
 | [v0.3.1/](v0.3.1/)–[v0.3.9/](v0.3.9/) | 0.3.x 补丁审计（缺 0.3.3 / 0.3.7 / 0.3.8 目录） |
-| [v0.4.0-dev/](v0.4.0-dev/) | 0.4 开发前审计、交接、Git 基线与升级计划归档 |
+| [v0.4.0-dev/](v0.4.0-dev/) | 0.4 开发前审计、交接、Git 基线、升级计划与 2026-10/11 补数过程归档 |
+| [incr_20261105/](incr_20261105/) | 2026-11-05 增量补数（未完成，主库仍停在 2026-10-27） |
 
 链路测速产物见 [`reports/link_speed/INDEX.md`](../link_speed/INDEX.md)；约定见 `docs/DATA.md`。
 
@@ -68,7 +69,19 @@
 | [EXTERNAL_BENCHMARK_2026-08-04.md](v0.4.0-dev/EXTERNAL_BENCHMARK_2026-08-04.md) | 外部对标取舍备忘（落地摘要） |
 | [GPT_AUDIT_REVIEW_FULL.md](v0.4.0-dev/GPT_AUDIT_REVIEW_FULL.md) | GPT 审计评审**全文**（根目录 `GPT审计.md` 仅为入口） |
 | [BUG_AUDIT_2026-08-05.md](v0.4.0-dev/BUG_AUDIT_2026-08-05.md) | 2026-08-05+ Bug 修复清单（含持续审计轮次） |
+| [DATA_BACKFILL_2026-10.md](v0.4.0-dev/DATA_BACKFILL_2026-10.md) | 第一轮两源交叉补数（约 2023-10-09～2026-10-27） |
+| [BACKFILL_PROGRESS_2026-10.md](v0.4.0-dev/BACKFILL_PROGRESS_2026-10.md) | 第二轮 hist2010 过程稿（自工作区 logs 复制） |
+| [DATA_GAP_AUDIT_2026-10.md](v0.4.0-dev/DATA_GAP_AUDIT_2026-10.md) | 数据缺口审计（自工作区 logs 复制） |
+| [RESEARCH_AND_CHANGES_2026-10.md](v0.4.0-dev/RESEARCH_AND_CHANGES_2026-10.md) | 2026-10 对标改进说明 |
 | `*_2026-08-0*.json` · `BASELINE_MANIFEST.json` · `CLEANUP_*.json` | 机器可读证据 / 回填 / 清理记录 |
+
+### incr_20261105/
+
+| 文件 | 一句话用途 |
+|---|---|
+| [STATUS.md](incr_20261105/STATUS.md) | 2026-11-05 增量补数未完成状态（主库仍停在 2026-10-27） |
+
+对应脚本（已收拢，不移动原 `logs/` 文件）：`scripts/incr_20261105/`。
 
 ---
 

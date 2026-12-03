@@ -12,8 +12,14 @@ import time
 import warnings
 from pathlib import Path
 
+_p = Path(__file__).resolve()
+_src = next((c / "src" for c in _p.parents if (c / "src" / "quant_system").is_dir()), None)
+if _src is not None and str(_src) not in sys.path:
+    sys.path.insert(0, str(_src))
+from quant_system.workspace_paths import staging_dir  # noqa: E402
+
 warnings.filterwarnings("ignore")
-DB = Path("/workspace/stock-bot/staging/xcheck.sqlite")
+DB = staging_dir() / "xcheck.sqlite"
 SCHEMA = """CREATE TABLE IF NOT EXISTS uni_lists(code TEXT, exchange TEXT, name TEXT, list_date TEXT, delist_date TEXT,
  board_hint TEXT, source TEXT, PRIMARY KEY(code, source));"""
 
