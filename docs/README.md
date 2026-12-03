@@ -2,7 +2,7 @@
 
 **包 `0.3.10` · 开发轨 `0.4.0-dev` · 默认 Paper · 非投资建议**
 
-新 Agent / 协作者先读仓库根目录 [AGENTS.md](../AGENTS.md)（冻结状态、分支、仓库边界、红线、双策略、Linux/Windows 命令）。现行默认分支：`grokbot/improve-0.4`。
+新 Agent / 协作者先读仓库根目录 [AGENTS.md](../AGENTS.md)，再读 [HANDOFF.md](HANDOFF.md)（两种接手场景、例行任务完成情况、从零建库、无法入库的重资产）。现行默认分支：`grokbot/improve-0.4`。
 
 ## 必读
 
@@ -15,6 +15,7 @@
 | 5 | [DATA.md](DATA.md) | 限制披露、PIT、测速归档约定 |
 | 6 | [API_VERIFICATION.md](API_VERIFICATION.md) | 接口实测证据（**只追加**） |
 | 7 | [ROADMAP.md](ROADMAP.md) | 版本规则、0.3 已交付、0.4 门禁 |
+| — | [HANDOFF.md](HANDOFF.md) | 冷启动交接（非「必读 7 份」的能力说明书，但是新 Agent 的接手入口） |
 
 历史全文与审计报告：[`reports/audit/README.md`](../reports/audit/README.md)。根 [`README.md`](../README.md) 为快速入口；变更记录：[`CHANGELOG.md`](../CHANGELOG.md)。GPT 审计短入口：[`GPT审计.md`](../GPT审计.md)（全文在 audit 归档）。
 

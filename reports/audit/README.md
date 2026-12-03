@@ -69,6 +69,8 @@
 | [EXTERNAL_BENCHMARK_2026-08-04.md](v0.4.0-dev/EXTERNAL_BENCHMARK_2026-08-04.md) | 外部对标取舍备忘（落地摘要） |
 | [GPT_AUDIT_REVIEW_FULL.md](v0.4.0-dev/GPT_AUDIT_REVIEW_FULL.md) | GPT 审计评审**全文**（根目录 `GPT审计.md` 仅为入口） |
 | [BUG_AUDIT_2026-08-05.md](v0.4.0-dev/BUG_AUDIT_2026-08-05.md) | 2026-08-05+ Bug 修复清单（含持续审计轮次） |
+| [CANVAS_BENCHMARK_AND_BACKFILL_2026-10-29.md](v0.4.0-dev/CANVAS_BENCHMARK_AND_BACKFILL_2026-10-29.md) | 对标 Page 文字归档（2026-10-29 快照，含后续状态） |
+| [FTSHARE_SIGNUP_2026-10-29.md](v0.4.0-dev/FTSHARE_SIGNUP_2026-10-29.md) | ftshare 注册入口、免费权益与限速调研（无密钥） |
 | [DATA_BACKFILL_2026-10.md](v0.4.0-dev/DATA_BACKFILL_2026-10.md) | 第一轮两源交叉补数（约 2023-10-09～2026-10-27） |
 | [BACKFILL_PROGRESS_2026-10.md](v0.4.0-dev/BACKFILL_PROGRESS_2026-10.md) | 第二轮 hist2010 过程稿（自工作区 logs 复制） |
 | [DATA_GAP_AUDIT_2026-10.md](v0.4.0-dev/DATA_GAP_AUDIT_2026-10.md) | 数据缺口审计（自工作区 logs 复制） |

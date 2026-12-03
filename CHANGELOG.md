@@ -7,6 +7,7 @@
 - **迁移 013 / 014**：新增 `daily_price_limits`（涨跌停价）与 `security_code_changes`（代码变更）；与既有 012 公司行为一起，schema 现为 **001–014**。
 - **双策略**：在默认 `tail_limit_relay_v1` 旁增加 `chip_absorption_tail_v1`（`config/app.yaml` 的 `strategy_id` 切换，配置 `config/strategy_chip_absorption.yaml`）。研究说明见 `docs/research/CHIP_ABSORPTION_TAIL_2026-11-02.md`。**尚未回测**。
 - **incr_20261105 未完成**：2026-11-05 尝试把主库从 2026-10-28 补到当时已收盘日，validate 干跑后中断，主库仍停在 2026-10-27。状态与脚本见 `reports/audit/incr_20261105/STATUS.md`、`scripts/incr_20261105/`。其后项目冻结，未获明确恢复前不做补数/回测/策略实盘改动。
+- **2026-12-03 冷启动交接补齐**：新增 [docs/HANDOFF.md](docs/HANDOFF.md)（场景 A 复用本机主库 / 场景 B 从零建库、例行子项完成情况、备份 sha256、无法入库边界）；归档 ftshare 注册调研与对标 Page 快照；将 `rebuild_hist2010.py` 收拢为可配置脚本；在 AGENTS.md 写明时间线、分钟线不晋级结论、申万行业时点不写库、双策略设计边界。
 - **测试夹具**：`tests/unit/test_backtest_engine.py` 的 `_strategy()` 补上 `name: tail_limit_relay_v1`，与双策略注册表（未知名称不静默回退）对齐；不改策略计算逻辑。
 - **2026-12-03 迁入 GitHub 私有仓库 `Marty-G1tHub/quant-system`**：新增 [AGENTS.md](AGENTS.md)；同步 README / SYSTEM / ARCHITECTURE / 本 Changelog；脚本默认路径改为 `QUANT_WORKSPACE_ROOT`（未设置时为仓库上一级，本机兼容原 `/workspace/stock-bot` 布局）；收拢交接文档与增量脚本副本。主库、staging、备份、venv、密钥仍不入库。默认分支 `grokbot/improve-0.4`，`master` 保留为 0.3.10 基线。
 

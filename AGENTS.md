@@ -2,7 +2,7 @@
 
 面向通过 GitHub MCP（或 git clone）拉取本仓库后继续工作的 Agent。先读本文，再改代码。
 
-包 `0.3.10` · 开发轨 `0.4.0-dev` · 默认 Paper · **非投资建议**。完整文档见 [docs/README.md](docs/README.md)。
+包 `0.3.10` · 开发轨 `0.4.0-dev` · 默认 Paper · **非投资建议**。完整文档见 [docs/README.md](docs/README.md)。冷启动接手（含两种场景、例行任务状态、从零建库顺序、无法入库的重资产）见 [docs/HANDOFF.md](docs/HANDOFF.md)。
 
 ## 1. 定位与当前状态
 
@@ -60,7 +60,10 @@ GitHub 上的 `quant-system` 对应本机的 `proj/`（源码根）。下列本�
 | `tail_limit_relay_v1` | `config/strategy.yaml` | **默认**：尾盘涨停接力 |
 | `chip_absorption_tail_v1` | `config/strategy_chip_absorption.yaml` | 底部筹码承接 + 尾盘确认；**尚未回测** |
 
-研究说明：`docs/research/CHIP_ABSORPTION_TAIL_2026-11-02.md`。冻结期间不要跑回测或改策略计算逻辑，除非用户明确要求。
+- `tail_limit_relay_v1`：14:25 前后接近涨停的强势股接力，Paper 14:30 买、T+1 卖。风险是追高与一字板买不到。
+- `chip_absorption_tail_v1`：根据用户 2026-11-02 订单流截图实现的**底部筹码承接 + 尾盘确认**。日线结构过滤（深回撤、振幅收窄）→ 30 日成交量剖面代理（密集峰、套牢比）→ VWAP 走平 → 14:30 后站稳。公开数据没有 Level-2，**不允许自动实盘下单**，不编造真实筹码。完整说明：`docs/research/CHIP_ABSORPTION_TAIL_2026-11-02.md`。截图原件未进 GitHub，文字分析已完整。
+
+两套策略并行注册，默认不替换涨停接力。冻结期间不要跑回测或改策略计算逻辑，除非用户明确要求。
 
 ## 6. 运行与测试
 
@@ -103,7 +106,22 @@ PYTHONPATH=src ../venv-linux/bin/python -m quant_system --help
 
 解析实现：`src/quant_system/workspace_paths.py`。
 
-## 7. 协作与提交
+## 7. 时间线、例行任务与接手场景
+
+更完整的表格、备份 sha256、staging 清单和从零建库步骤见 [docs/HANDOFF.md](docs/HANDOFF.md)。
+
+**时间线（Asia/Shanghai）：** 2026-10-27～29 对标改进与第一轮补数（日线至 2023-10-09～2026-10-27）→ **10-29 暂停策略回测、优先补数**（ST 硬规则、PIT 回测、除权持仓、启动 hist2010 与 ftshare 调研）→ 10-30 第二轮历史写入、覆盖到 2010-01-04 → **11-02 新增筹码吸收策略且不跑回测** → **11-05 增量中断、项目冻结、例行「A股数据完善续跑」暂停**。主库仍停在 2026-10-27。
+
+**例行子项：** 缺口盘点、两源补齐、2010 起含退市股的历史扩展、涨跌停价/涨停池（至 10-27）、PIT 回测、除权对持仓、ftshare 对接均为已完成或已入库到冻结点。分钟线已调研：**免费 5 分钟两源高低价常不一致，只留 staging，不晋级、不用于回测成交**。申万行业历史时点因无法双源确认**不写主库**。10-28 之后增量与筹码策略回测**未完成**。
+
+**场景 A（同一台共享电脑，只删 Bot）：** 先找 `/workspace/stock-bot/proj/data/quant_system.db`（8.5GB）、`/workspace/stock-bot/backups/`、`staging/`、`secrets/ftshare_api_key`。还在就复用，不要全量重抓。设置 `QUANT_WORKSPACE_ROOT=/workspace/stock-bot`。
+
+**场景 B（新机器只克隆本仓库）：** 自建 venv → 建 staging/logs/backups/secrets → 自行申请 `FTSHARE_API_KEY`（见 `reports/audit/v0.4.0-dev/FTSHARE_SIGNUP_2026-10-29.md`）→ `migrations/001`–`014` 初始化空库 → 日历/基础信息 → 2010–2023 与 2023 至今两段日线/指数两源交叉（`backfill_xcheck_fetch` / `hist2010_validate` / `backfill_validate` / `round2_load` / `backfill_load`，先干跑再备份再 `--apply`）→ ST/停牌/复权/股票池 → 涨跌停价与代码变更。禁止插值。无本地主库就不能立刻接着 10-27 做增量，但可以按脚本重建。
+
+GitHub **不会**包含主库、备份、staging 或密钥；聊天记录也不在仓库里。研究结论与复现步骤在仓库中。
+
+## 8. 协作与提交
+
 
 - 行为或数据约定变更时，同步更新 `AGENTS.md` / `docs/` 对应页与 `CHANGELOG.md`。
 - 提交前在仓库根跑通 `pytest`（及尽可能 `ruff check src tests`）。

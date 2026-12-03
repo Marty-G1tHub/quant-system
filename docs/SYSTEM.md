@@ -6,7 +6,7 @@ Linux / Windows 本机 **A 股低频量化工程验证系统**：免费行情入
 
 **不是**投顾；**不**承诺盈利；**无**内置已验收实盘券商委托。
 
-Agent 入口：[AGENTS.md](../AGENTS.md)。现行分支：`grokbot/improve-0.4`。
+Agent 入口：[AGENTS.md](../AGENTS.md)；冷启动交接：[HANDOFF.md](HANDOFF.md)。现行分支：`grokbot/improve-0.4`。
 
 ## 1. 当前结论
 
